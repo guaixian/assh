@@ -19,22 +19,22 @@ import (
 )
 
 type hostInput struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Addr     string   `json:"addr"`
-	Port     int      `json:"port"`
-	Username string   `json:"username"`
-	AuthType string   `json:"authType"`
-	Password *string  `json:"password"`
-	KeyPath  string   `json:"keyPath"`
-	KeyPass  *string  `json:"keyPass"`
-	AgentSock string  `json:"agentSock"`
-	Jump     string   `json:"jump"`
-	Group    string   `json:"group"`
-	Tags     []string `json:"tags"`
-	Note     string   `json:"note"`
-	ReadOnly bool     `json:"readOnly"`
-	ForgetKey bool    `json:"forgetKey"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Addr      string   `json:"addr"`
+	Port      int      `json:"port"`
+	Username  string   `json:"username"`
+	AuthType  string   `json:"authType"`
+	Password  *string  `json:"password"`
+	KeyPath   string   `json:"keyPath"`
+	KeyPass   *string  `json:"keyPass"`
+	AgentSock string   `json:"agentSock"`
+	Jump      string   `json:"jump"`
+	Group     string   `json:"group"`
+	Tags      []string `json:"tags"`
+	Note      string   `json:"note"`
+	ReadOnly  bool     `json:"readOnly"`
+	ForgetKey bool     `json:"forgetKey"`
 }
 
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
@@ -361,7 +361,7 @@ func (s *Server) containers(w http.ResponseWriter, r *http.Request) {
 // --- ssh config import ---
 
 type sshBlock struct {
-	Alias string
+	Alias  string
 	Values map[string]string
 }
 

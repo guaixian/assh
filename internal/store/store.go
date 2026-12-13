@@ -80,14 +80,6 @@ CREATE TABLE IF NOT EXISTS schedules (
   id TEXT PRIMARY KEY, name TEXT, host_ids TEXT, command TEXT, every_minutes INTEGER, enabled INTEGER DEFAULT 1,
   last_run TEXT DEFAULT '', next_run TEXT DEFAULT '', created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS ai_accounts (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'openai',
-  base_url TEXT DEFAULT '', api_key_enc TEXT DEFAULT '', group_name TEXT DEFAULT '',
-  quota_window TEXT DEFAULT 'week', quota_limit INTEGER DEFAULT 0, used_tokens INTEGER DEFAULT 0,
-  window_start TEXT DEFAULT '', reset_at TEXT DEFAULT '', cooldown_until TEXT DEFAULT '',
-  last_error TEXT DEFAULT '', last_status TEXT DEFAULT '', priority INTEGER DEFAULT 0,
-  enabled INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
 `)
 	return err
 }
@@ -630,82 +622,4 @@ func ValidateHost(h *Host) error {
 		return fmt.Errorf("authType must be password, key or agent")
 	}
 	return nil
-}
-
-const aiAccountCols = `id,name,model,protocol,base_url,api_key_enc,group_name,quota_window,quota_limit,used_tokens,window_start,reset_at,cooldown_until,last_error,last_status,priority,enabled,created_at,updated_at`
-
-func scanAIAccount(sc interface{ Scan(...any) error }) (AIAccount, error) {
-	var a AIAccount
-	var g, qw, ws, ra, cu, ca, ua string
-	var en int
-	err := sc.Scan(&a.ID, &a.Name, &a.Model, &a.Protocol, &a.BaseURL, &a.APIKeyEnc, &g, &qw,
-		&a.QuotaLimit, &a.UsedTokens, &ws, &ra, &cu, &a.LastError, &a.LastStatus, &a.Priority, &en, &ca, &ua)
-	if err != nil {
-		return a, err
-	}
-	a.Group, a.QuotaWindow = g, qw
-	a.WindowStart, a.ResetAt, a.CooldownUntil = parseTime(ws), parseTime(ra), parseTime(cu)
-	a.CreatedAt, a.UpdatedAt = parseTime(ca), parseTime(ua)
-	a.Enabled = en != 0
-	return a, nil
-}
-
-func (s *Store) AIAccounts() ([]AIAccount, error) {
-	rows, err := s.db.Query(`SELECT ` + aiAccountCols + ` FROM ai_accounts ORDER BY priority, name COLLATE NOCASE`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AIAccount
-	for rows.Next() {
-		a, err := scanAIAccount(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) AIAccount(id string) (*AIAccount, error) {
-	row := s.db.QueryRow(`SELECT `+aiAccountCols+` FROM ai_accounts WHERE id=?`, id)
-	a, err := scanAIAccount(row)
-	if err != nil {
-		return nil, err
-	}
-	return &a, nil
-}
-
-func (s *Store) SaveAIAccount(a *AIAccount) error {
-	if a.CreatedAt.IsZero() {
-		a.CreatedAt = now()
-	}
-	a.UpdatedAt = now()
-	_, err := s.db.Exec(`INSERT INTO ai_accounts (`+aiAccountCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET name=excluded.name,model=excluded.model,protocol=excluded.protocol,base_url=excluded.base_url,
-api_key_enc=excluded.api_key_enc,group_name=excluded.group_name,quota_window=excluded.quota_window,quota_limit=excluded.quota_limit,
-used_tokens=excluded.used_tokens,window_start=excluded.window_start,reset_at=excluded.reset_at,cooldown_until=excluded.cooldown_until,
-last_error=excluded.last_error,last_status=excluded.last_status,priority=excluded.priority,enabled=excluded.enabled,updated_at=excluded.updated_at`,
-		a.ID, a.Name, a.Model, a.Protocol, a.BaseURL, a.APIKeyEnc, a.Group, a.QuotaWindow,
-		a.QuotaLimit, a.UsedTokens, ts(a.WindowStart), ts(a.ResetAt), ts(a.CooldownUntil),
-		a.LastError, a.LastStatus, a.Priority, boolInt(a.Enabled), ts(a.CreatedAt), ts(a.UpdatedAt))
-	return err
-}
-
-func (s *Store) DeleteAIAccount(id string) error {
-	_, err := s.db.Exec(`DELETE FROM ai_accounts WHERE id=?`, id)
-	return err
-}
-
-func (s *Store) UpdateAIAccountUsage(id string, used int64, windowStart, resetAt, cooldown, status, errMsg string) error {
-	_, err := s.db.Exec(`UPDATE ai_accounts SET used_tokens=?, window_start=?, reset_at=?, cooldown_until=?, last_status=?, last_error=?, updated_at=? WHERE id=?`,
-		used, windowStart, resetAt, cooldown, status, errMsg, ts(now()), id)
-	return err
-}
-
-func boolInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
 }

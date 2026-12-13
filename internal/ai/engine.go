@@ -44,10 +44,6 @@ type SettingsView struct {
 	SystemPrompt string  `json:"systemPrompt"`
 }
 
-// Provider exposes the configured provider to the local gateway. It never
-// leaves the server package: callers get a client, not the stored key.
-func (e *Engine) Provider() (Provider, error) { return e.provider() }
-
 func (e *Engine) Settings() SettingsView {
 	get := func(k, def string) string {
 		if v := e.db.Setting(k); v != "" {
@@ -121,6 +117,17 @@ func (e *Engine) provider() (Provider, error) {
 	}
 	return Provider{Protocol: s.Protocol, BaseURL: s.BaseURL, APIKey: key, Model: s.Model,
 		Temperature: s.Temperature, MaxTokens: s.MaxTokens}, nil
+}
+
+// SavedKey returns the decrypted provider key, for model discovery and
+// connection tests. It never leaves the server package as part of a view.
+func (e *Engine) SavedKey() string {
+	if enc := e.db.Setting("ai.api_key_enc"); enc != "" {
+		if key, err := e.v.Decrypt(enc); err == nil {
+			return key
+		}
+	}
+	return ""
 }
 
 func (e *Engine) Configured() bool {
@@ -215,7 +222,7 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 		out := redactMessages(e.redact, msgs)
 		totalMasked += out.masked
 		if out.masked > 0 {
-			opt.Emit("masked", map[string]any{"count": out.masked, "hits": out.hits})
+			opt.Emit("masked", map[string]any{"count": out.masked, "hits": out.hits, "text": out.sample})
 		}
 		stream := &deltaRestorer{e: e.redact}
 		turn, err := p.Stream(ctx, out.msgs, e.tools(), func(d string) {
@@ -254,7 +261,7 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 			red := e.redact.RedactForced(res)
 			totalMasked += red.Count
 			if red.Count > 0 {
-				opt.Emit("masked", map[string]any{"count": red.Count, "hits": red.Hits})
+				opt.Emit("masked", map[string]any{"count": red.Count, "hits": red.Hits, "text": red.Text})
 			}
 			msgs = append(msgs, Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Name, Content: red.Text})
 		}
@@ -285,6 +292,7 @@ type redactedContext struct {
 	msgs   []Message
 	masked int
 	hits   []redact.Hit
+	sample string
 }
 
 func redactMessages(r *redact.Engine, in []Message) redactedContext {
@@ -318,7 +326,16 @@ func redactMessages(r *redact.Engine, in []Message) redactedContext {
 	for k, n := range counts {
 		hits = append(hits, redact.Hit{Kind: k, Count: n})
 	}
-	return redactedContext{msgs: out, masked: total, hits: hits}
+	sample := ""
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Content != "" {
+			sample = out[i].Content
+			if out[i].Role == "user" {
+				break
+			}
+		}
+	}
+	return redactedContext{msgs: out, masked: total, hits: hits, sample: sample}
 }
 
 // deltaRestorer streams provider deltas while holding back a partial

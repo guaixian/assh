@@ -137,39 +137,3 @@ type ServerInfo struct {
 	ReadOnly bool      `json:"readOnly"`
 	Masking  bool      `json:"masking"`
 }
-
-// AIAccount is one model account behind the local gateway: a provider key or
-// subscription with its own quota window. Secret material lives in APIKeyEnc
-// and never reaches the browser.
-type AIAccount struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Model         string    `json:"model"`
-	Protocol      string    `json:"protocol"` // openai | anthropic
-	BaseURL       string    `json:"baseUrl"`
-	APIKeyEnc     string    `json:"-"`
-	Group         string    `json:"group,omitempty"`
-	QuotaWindow   string    `json:"quotaWindow"` // 5h | week | month
-	QuotaLimit    int64     `json:"quotaLimit"`  // tokens per window; 0 = unknown
-	UsedTokens    int64     `json:"usedTokens"`
-	WindowStart   time.Time `json:"windowStart"`
-	ResetAt       time.Time `json:"resetAt"`
-	CooldownUntil time.Time `json:"cooldownUntil"`
-	LastError     string    `json:"lastError,omitempty"`
-	LastStatus    string    `json:"lastStatus,omitempty"`
-	Priority      int       `json:"priority"`
-	Enabled       bool      `json:"enabled"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
-}
-
-// AIAccountView is what the web API returns: no key, plus the quota figures
-// the routing page needs.
-type AIAccountView struct {
-	AIAccount
-	HasKey     bool    `json:"hasKey"`
-	Usage      float64 `json:"usage"` // 0..1, -1 when the limit is unknown
-	Resting    bool    `json:"resting"`
-	ResetInMS  int64   `json:"resetInMs"`
-	CooldownMS int64   `json:"cooldownMs"`
-}

@@ -43,7 +43,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			if m, ok := data.(map[string]any); ok {
 				count, _ := m["count"].(int)
 				hits, _ := m["hits"].([]redact.Hit)
-				s.recordMask("对话运维", "", count, hits)
+				sample, _ := m["text"].(string)
+				s.recordMask("对话运维", s.AI.Settings().Model, sample, count, hits)
 			}
 		}
 		s.Hub.Publish(name, data)

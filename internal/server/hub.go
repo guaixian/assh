@@ -12,11 +12,11 @@ type Event struct {
 }
 
 type Hub struct {
-	mu    sync.RWMutex
-	next  int
-	subs  map[int]chan Event
-	ring  []Event
-	max   int
+	mu   sync.RWMutex
+	next int
+	subs map[int]chan Event
+	ring []Event
+	max  int
 }
 
 func NewHub() *Hub { return &Hub{subs: map[int]chan Event{}, max: 200} }

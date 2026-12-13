@@ -63,10 +63,11 @@
     pluginQuery: '',
     masking: null,
     maskLog: [],
+    aiModels: [],
     maskSel: null,
     maskOpen: '',
-    gateway: null,
-    gwKeyShown: false,
+    maskRange: 30,
+    setTab: 'general',
     settings: null,
     approvals: [],
     activity: [],
@@ -89,7 +90,6 @@
     history: { title: '命令历史', sub: '每一次执行的命令与输出' },
     chat: { title: '对话运维', sub: '用自然语言管理多台服务器' },
     insights: { title: '洞察', sub: '负载、内存、磁盘与运行状态' },
-    gateway: { title: '网关', sub: '把本地模型能力开放给任意客户端' },
     plugins: { title: '插件', sub: '把团队自己的运维能力接进来' },
     masking: { title: '脱敏', sub: '真实凭据永不离开这台机器' },
     settings: { title: '设置', sub: 'AI、安全与本地数据' },
@@ -436,7 +436,7 @@
 
   // ---------------------------------------------------------------- theme
   function syncThemeButton() {
-    const dark = window.asshTheme?.get() === 'dark';
+    const dark = document.documentElement.dataset.theme === 'dark';
     const b = $('#themeBtn');
     if (b) b.innerHTML = dark
       ? '<svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.5"/><g stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M10 2.2v1.6M10 16.2v1.6M2.2 10h1.6M16.2 10h1.6M4.5 4.5l1.1 1.1M14.4 14.4l1.1 1.1M15.5 4.5l-1.1 1.1M5.6 14.4l-1.1 1.1"/></g></svg>'
@@ -571,25 +571,12 @@
     on('settings_changed', (d) => {
       if (d.section === 'masking') loadMasking().then(() => { if (S.page === 'masking') render(); });
       if (d.section === 'plugins') loadPlugins().then(() => { if (S.page === 'plugins') render(); });
-      if (d.section === 'ai') loadGateway().then(() => {
-        if (S.page === 'gateway') render();
-        if (S.page === 'routing') refreshState(true);
-      });
     });
     on('mask_recorded', (d) => {
       if (!d || !d.id) return;
       S.maskLog.unshift(d);
       if (S.maskLog.length > 120) S.maskLog.length = 120;
       if (S.page === 'masking') render();
-    });
-    on('gateway_call', (d) => {
-      if (!S.gateway) S.gateway = { calls: [] };
-      S.gateway.calls = [d, ...(S.gateway.calls || [])].slice(0, 40);
-      if (S.page === 'gateway') render();
-      if (S.page === 'routing') {
-        if (!S.rt.pin) S.rt.sel = d.id;
-        rtRefresh();
-      }
     });
     window.__asshES = es;
   }
@@ -655,7 +642,6 @@
     chart: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5v-7M8 15.5v-11M12 15.5v-5M16 15.5V6.5"/></g>',
     shield: '<path d="M8 1.8 13 3.6v4.1c0 3-2.1 5.4-5 6.5-2.9-1.1-5-3.5-5-6.5V3.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
     plug: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z"/></g>',
-    gateway: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/><path d="M6 6.5h.01M6 13.5h.01"/></g>',
     file: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.5h6l4 4v11H5z"/><path d="M11 2.5v4h4"/></g>',
     process: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></g>',
     service: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2 16 6.5v7L10 16.8 4 13.5v-7z"/><path d="M4 6.5 10 10l6-3.5M10 10v6.8"/></g>',
@@ -893,67 +879,6 @@
     };
     authSel?.addEventListener('change', sync);
     sync();
-  }
-
-  // ---------------------------------------------------------------- AI accounts
-  function openAccountForm(id) {
-    const a = rtAIAccounts().find((x) => x.id === id) || {};
-    const isEdit = !!id;
-    openModal(`
-      <div class="modal-head"><div><h2>${isEdit ? '编辑模型账号' : '添加模型账号'}</h2><div class="sub">额度窗口决定重置顺序；密钥只保存在本机，接口只返回掩码。</div></div><span class="spacer"></span><button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
-      <form data-form="account" data-id="${esc(id || '')}">
-        <div class="modal-body">
-          <div class="grid2">
-            <div class="field"><label>名称</label><input class="input" name="name" value="${esc(a.name || '')}" placeholder="Yan Yan" required></div>
-            <div class="field"><label>模型</label><input class="input" name="model" value="${esc(a.model || '')}" placeholder="deepseek-v4.1-flash" required></div>
-            <div class="field"><label>协议</label><select class="select" name="protocol">
-              <option value="openai" ${a.protocol !== 'anthropic' ? 'selected' : ''}>OpenAI 兼容</option>
-              <option value="anthropic" ${a.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages</option>
-            </select></div>
-            <div class="field"><label>接口地址</label><input class="input" name="baseUrl" value="${esc(a.baseUrl || '')}" placeholder="留空使用默认地址"></div>
-            <div class="field"><label>路由组</label><input class="input" name="group" value="${esc(a.group || '')}" placeholder="例如：DeepSeek V4.1 Flash"><div class="hint">网关按模型名或这里的分组匹配账号</div></div>
-            <div class="field"><label>额度窗口</label><select class="select" name="quotaWindow">
-              <option value="week" ${a.quotaWindow !== '5h' && a.quotaWindow !== 'month' ? 'selected' : ''}>周额度</option>
-              <option value="5h" ${a.quotaWindow === '5h' ? 'selected' : ''}>5 小时</option>
-              <option value="month" ${a.quotaWindow === 'month' ? 'selected' : ''}>月额度</option>
-            </select></div>
-            <div class="field"><label>额度上限（tokens）</label><input class="input" name="quotaLimit" type="number" min="0" step="1000" value="${a.quotaLimit || 0}"><div class="hint">0 表示未知；只影响使用百分比显示</div></div>
-            <div class="field"><label>优先级</label><input class="input" name="priority" type="number" value="${a.priority || 0}"><div class="hint">数字越小越先；重置时间相同时生效</div></div>
-          </div>
-          <div class="field" style="margin-top:12px"><label>API Key ${a.hasKey ? '（已保存，留空不变）' : ''}</label><input class="input" type="password" name="apiKey" autocomplete="new-password" placeholder="${a.hasKey ? '已保存，输入新 Key 可替换' : 'sk-…'}"></div>
-          <div class="row wrap" style="margin-top:14px;gap:18px">
-            <label class="check"><input type="checkbox" name="enabled" ${a.enabled !== false ? 'checked' : ''}>启用这个账号</label>
-            ${a.hasKey ? '<label class="check"><input type="checkbox" name="clearKey">清除已保存的 Key</label>' : ''}
-          </div>
-        </div>
-        <div class="modal-foot">${isEdit ? `<button type="button" class="btn ghost danger" data-act="ai-acct-delete" data-id="${esc(id)}">删除</button>` : ''}<span class="spacer"></span><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">${isEdit ? '保存' : '添加'}</button></div>
-      </form>`);
-  }
-  async function handleAccountSubmit(form) {
-    const fd = new FormData(form);
-    const body = {
-      id: form.dataset.id || '',
-      name: String(fd.get('name') || '').trim(),
-      model: String(fd.get('model') || '').trim(),
-      protocol: String(fd.get('protocol') || 'openai'),
-      baseUrl: String(fd.get('baseUrl') || '').trim(),
-      group: String(fd.get('group') || '').trim(),
-      quotaWindow: String(fd.get('quotaWindow') || 'week'),
-      quotaLimit: Number(fd.get('quotaLimit') || 0),
-      priority: Number(fd.get('priority') || 0),
-      enabled: fd.get('enabled') != null,
-      clearKey: fd.get('clearKey') != null,
-    };
-    const key = String(fd.get('apiKey') || '').trim();
-    if (key) body.apiKey = key;
-    try {
-      await api('/ai/accounts', { method: 'POST', body });
-      toast(body.id ? '账号已保存' : '账号已添加', body.name, 'ok');
-      closeModal();
-      await refreshState(true);
-      if (S.page === 'routing' || S.page === 'settings') render();
-      if (S.page === 'gateway') { await loadGateway(); render(); }
-    } catch (e) { toast('保存失败', e.message, 'err'); }
   }
 
   // ---------------------------------------------------------------- import
@@ -1204,7 +1129,7 @@
       sessionId = res.sessionId;
     } catch (e) { setStatus('连接失败：' + e.message, 'var(--red)'); toast('终端连接失败', e.message, 'err'); return; }
     if (S.page !== 'terminal') return;
-    const dark = window.asshTheme?.get() === 'dark';
+    const dark = document.documentElement.dataset.theme === 'dark';
     term = new window.Terminal({
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       fontSize: 12.5, lineHeight: 1.35, cursorBlink: true, convertEol: true, scrollback: 6000,
@@ -1669,15 +1594,6 @@
       S.maskLog = S.masking.recent || [];
     } catch (e) { toast('读取脱敏设置失败', e.message, 'err'); }
   }
-  function maskDays(n = 14) {
-    const out = Array(n).fill(0);
-    const now = Date.now();
-    for (const ev of S.maskLog) {
-      const day = Math.floor((now - new Date(ev.at).getTime()) / 86400000);
-      if (day >= 0 && day < n) out[n - 1 - day] += ev.count || 0;
-    }
-    return out;
-  }
   function maskKinds(kinds) {
     return (kinds || []).map((k) => `<span class="msk-kind hit">${esc(k)}</span>`).join('') || '<span class="msk-kind">已脱敏</span>';
   }
@@ -1686,19 +1602,83 @@
     { id: 'personal', name: '个人数据', sub: '邮箱、手机号、身份证号、银行卡、UUID', len: '个人' },
     { id: 'custom', name: '自定义敏感词', sub: '项目代号、客户名称、租户标识，以及你写的正则规则', len: '自定义' },
   ];
+  function maskWindow() {
+    const days = S.maskRange === 7 ? 7 : 30;
+    const cut = Date.now() - days * 86400000;
+    const evs = (S.maskLog || []).filter((e) => new Date(e.at).getTime() >= cut);
+    return { days, evs };
+  }
+  function maskDayBars(days) {
+    const out = Array.from({ length: days }, () => 0);
+    for (const e of S.maskLog || []) {
+      const d = Math.floor((Date.now() - new Date(e.at).getTime()) / 86400000);
+      const i = days - 1 - d;
+      if (i >= 0 && i < days) out[i] += e.count || 0;
+    }
+    return out;
+  }
+  function maskRangeSeg() {
+    const cur = S.maskRange === 7 ? 7 : 30;
+    return `<div class="set-seg small">${[7, 30].map((d) => `<button type="button" class="${cur === d ? 'on' : ''}" data-act="mask-range" data-v="${d}">${d} 天</button>`).join('')}</div>`;
+  }
+  function maskSampleHTML(ev) {
+    const sample = ev.sample || '';
+    if (!sample) return '<div class="msk-text">这次只记录了规则，没有保留正文。</div>';
+    return `<div class="msk-text">${esc(sample).replace(/\{\{[^{}\s]{1,64}\}\}/g, (m) => `<mark class="msk-ph">${m}</mark>`)}</div>`;
+  }
+  function maskDetailHTML(ev) {
+    const hits = (ev.hits && ev.hits.length) ? ev.hits : (ev.kinds || []).map((k) => ({ kind: k, count: 0 }));
+    return `<div class="msk-one" style="margin-bottom:8px">
+      <div class="msk-onebar">
+        <button class="text msk-back" data-act="mask-close">← 返回</button>
+        <span class="msk-crumb">/</span>
+        <span class="msk-when">${new Date(ev.at).toLocaleString('zh-CN')}</span>
+        <span class="spacer"></span>
+        <button class="text" data-act="mask-close">关闭</button>
+      </div>
+      <div class="msk-req">
+        <div class="msk-who">
+          <span class="msk-chip">${esc(ev.route || '对话运维')}</span>
+          ${ev.model ? `<span class="msk-chip mono">${esc(ev.model)}</span>` : ''}
+          <span class="msk-chip">${ev.count || 0} 处</span>
+        </div>
+      </div>
+      <div class="msk-onegrid">
+        <div>
+          <div class="msk-chead"><h2>模型实际收到的内容</h2><span class="msk-hint">真实值只在本机内存里替换</span></div>
+          <div class="msk-msgs"><div class="msk-msg"><div class="msk-mhead"><span class="msk-role">脱敏后</span></div>${maskSampleHTML(ev)}</div></div>
+        </div>
+        <div>
+          <div class="msk-chead"><h2>命中的规则</h2></div>
+          <div class="msk-msgs"><div class="msk-msg"><div class="msk-mhead"><span class="msk-role">kinds</span></div><div class="msk-text">${hits.map((h) => `<span class="msk-kind hit">${esc(h.kind)}${h.count ? ` ×${h.count}` : ''}</span>`).join('') || '<span class="msk-kind">已脱敏</span>'}</div></div></div>
+          <ol class="msk-steps">
+            <li><i class="msk-sdot"></i><div><div class="msk-st">在本机替换</div><div class="msk-ss">真实值写入本地加密映射，离开本机的是确定性占位符。</div></div></li>
+            <li><i class="msk-sdot"></i><div><div class="msk-st">模型只看到占位符</div><div class="msk-ss">同一个值永远是同一个占位符，模型可以推理，但无法还原。</div></div></li>
+            <li><i class="msk-sdot"></i><div><div class="msk-st">显示前恢复</div><div class="msk-ss">模型回复里的占位符在这台机器上换回原值。</div></div></li>
+          </ol>
+        </div>
+      </div>
+    </div>`;
+  }
   function viewMasking() {
     const data = S.masking;
     if (!data) return '<div class="page-enter"><div class="list"><div class="skeleton" style="height:120px;margin:14px"></div></div></div>';
     const o = data.options || {};
-    const words = (o.words || []).join('\n');
-    const allow = (o.allow || []).join('\n');
-    const rules = (o.rules || []).map((r) => `${r.kind}=${r.regex}`).join('\n');
-    const days = maskDays();
-    const peak = Math.max(1, ...days);
-    const recent = S.maskLog || [];
+    const { days, evs } = maskWindow();
+    const recent = evs.slice(0, 60);
+    const total = evs.reduce((n, e) => n + (e.count || 0), 0);
     const last = recent[0];
     const enabledRules = [o.secrets !== false, o.personal !== false, o.hostnames, (o.words || []).length, (o.rules || []).length].filter(Boolean).length;
-    return `<div class="page-enter">
+    const routes = new Map();
+    for (const e of evs) {
+      const k = e.route || '对话运维';
+      routes.set(k, (routes.get(k) || 0) + (e.count || 0));
+    }
+    const routeList = [...routes.entries()].sort((a, b) => b[1] - a[1]);
+    const bars = maskDayBars(days);
+    const peak = Math.max(1, ...bars);
+    const sel = (S.maskLog || []).find((e) => e.id === S.maskSel?.id) || S.maskSel;
+    return `<div class="page-enter msk-page">
       <div class="msk-card">
         <div class="msk-head">
           <div class="msk-title">
@@ -1710,13 +1690,16 @@
         <div class="msk-band">
           <div class="msk-nums"><span class="msk-num">${data.masked || 0}</span><span class="msk-unit">个本地映射</span></div>
           <div class="msk-stats">
+            <div class="msk-stat"><b>${total}</b><span>${days} 天脱敏次数</span></div>
             <div class="msk-stat"><b>${enabledRules}</b><span>启用规则组</span></div>
-            <div class="msk-stat"><b>${recent.reduce((n, e) => n + (e.count || 0), 0)}</b><span>近期脱敏次数</span></div>
             <div class="msk-stat"><b>${last ? ago(last.at) : '—'}</b><span>最近一次</span></div>
           </div>
         </div>
+        <div class="msk-where">${routeList.length
+          ? routeList.map(([r, n]) => `<span class="msk-chip">${esc(r)} <b>${n}</b></span>`).join('')
+          : '<span class="msk-hint">还没有请求经过脱敏。与 AI 对话时命中的内容会出现在这里。</span>'}</div>
         <div class="msk-days" aria-hidden="true">
-          ${days.map((v, i) => `<span class="msk-day ${v ? '' : 'zero'} ${i === days.length - 1 ? 'now' : ''}" style="height:${v ? Math.max(5, (v / peak) * 26) : 3}px" title="${v} 处"></span>`).join('')}
+          ${bars.map((v, i) => `<span class="msk-day ${v ? '' : 'zero'} ${i === bars.length - 1 ? 'now' : ''}" style="height:${v ? Math.max(5, (v / peak) * 26) : 3}px" title="${v} 处"></span>`).join('')}
         </div>
         <div class="msk-flow" aria-hidden="true">
           <div class="msk-flow-node"><b>本机</b></div><div class="msk-flow-link"><i></i></div>
@@ -1727,7 +1710,7 @@
       </div>
 
       <div class="section">
-        <div class="row-head"><span class="label">脱敏什么</span><span class="spacer"></span><span class="note">点击展开示例</span></div>
+        <div class="row-head"><span class="label">脱敏什么</span><span class="spacer"></span><span class="note">点击展开示例</span><button class="text" data-act="mask-settings">规则设置 ›</button></div>
         <div class="msk-demo">
           ${MASK_DEMO.map((d) => `<div>
             <button class="md-row" data-act="mask-demo" data-id="${d.id}" aria-expanded="${S.maskOpen === d.id ? 'true' : 'false'}">
@@ -1745,60 +1728,17 @@
       </div>
 
       <div class="section">
-        <div class="row-head"><span class="label">最近脱敏</span><span class="spacer"></span><span class="msk-live"><i></i>实时</span></div>
-        ${S.maskSel ? `<div class="msk-one" style="margin-bottom:8px">
-          <div class="msk-onebar"><button class="text msk-back" data-act="mask-close">← 返回</button><span class="msk-crumb">/</span><span class="msk-when">${new Date(S.maskSel.at).toLocaleString('zh-CN')}</span><span class="spacer"></span><button class="text" data-act="mask-close">关闭</button></div>
-          <div class="msk-req">
-            <div class="msk-who"><span class="msk-chip">${esc(S.maskSel.route || '对话运维')}</span>${S.maskSel.model ? `<span class="msk-chip mono">${esc(S.maskSel.model)}</span>` : ''}<span class="msk-chip">${S.maskSel.count} 处</span></div>
-          </div>
-          <div class="msk-onegrid">
-            <div><div class="msk-chead"><h2>命中的规则</h2></div><div class="msk-msgs"><div class="msk-msg"><div class="msk-mhead"><span class="msk-role">kinds</span></div><div class="msk-text">${maskKinds(S.maskSel.kinds)}</div></div></div></div>
-            <div><div class="msk-chead"><h2>处理方式</h2></div><ol class="msk-steps">
-              <li><i class="msk-sdot"></i><div><div class="msk-st">在本机替换</div><div class="msk-ss">真实值写入本地加密映射，离开本机的是确定性占位符。</div></div></li>
-              <li><i class="msk-sdot"></i><div><div class="msk-st">模型只看到占位符</div><div class="msk-ss">同一个值永远是同一个占位符，模型可以推理，但无法还原。</div></div></li>
-              <li><i class="msk-sdot"></i><div><div class="msk-st">显示前恢复</div><div class="msk-ss">模型回复里的占位符在这台机器上换回原值。</div></div></li>
-            </ol></div>
-          </div>
-        </div>` : ''}
+        <div class="row-head"><span class="label">最近脱敏</span><span class="spacer"></span>${maskRangeSeg()}<span class="msk-live"><i></i>实时</span></div>
+        ${sel ? maskDetailHTML(sel) : ''}
         <div class="msk-list">
-          ${recent.length ? recent.slice(0, 40).map((ev) => `<button class="msk-row" data-act="mask-open" data-id="${esc(ev.id)}">
+          ${recent.length ? recent.map((ev) => `<button class="msk-row" data-act="mask-open" data-id="${esc(ev.id)}">
             <span class="msk-time">${clock(ev.at)}</span>
             <span class="msk-route">${esc(ev.route || '对话运维')}</span>
             <span class="msk-model">${esc(ev.model || '')}</span>
             <span class="msk-kinds">${maskKinds(ev.kinds)}</span>
             <span class="msk-n">${ev.count}</span>
             <span class="msk-chev">›</span>
-          </button>`).join('') : `<div class="msk-none">还没有脱敏记录。与 AI 对话或通过本地网关请求时，命中敏感内容的记录会出现在这里。</div>`}
-        </div>
-      </div>
-
-      <div class="set-grid">
-        <form class="list msk-settings" data-form="masking">
-          <div class="row" style="min-height:46px"><div class="who"><div class="name">脱敏规则</div><div class="sub">保存后立即对 AI 与本地网关生效</div></div><label class="switch"><input type="checkbox" name="enabled" ${o.enabled !== false ? 'checked' : ''}><i></i></label></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">密钥与令牌</div><div class="sr-desc">私钥、JWT、云厂商密钥、GitHub / OpenAI / Anthropic 令牌、password= / api_key: 赋值</div></div><label class="switch"><input type="checkbox" name="secrets" ${o.secrets !== false ? 'checked' : ''}><i></i></label></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">个人数据</div><div class="sr-desc">邮箱、手机号、身份证号、银行卡、UUID</div></div><label class="switch"><input type="checkbox" name="personal" ${o.personal !== false ? 'checked' : ''}><i></i></label></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">内网 IP</div><div class="sr-desc">把 IPv4 地址也视作敏感信息</div></div><label class="switch"><input type="checkbox" name="hostnames" ${o.hostnames ? 'checked' : ''}><i></i></label></div>
-          <div class="set-form">
-            <div class="grid2">
-              <div class="field"><label>自定义敏感词（每行一个）</label><textarea class="textarea" name="words" placeholder="项目代号&#10;客户名称">${esc(words)}</textarea></div>
-              <div class="field"><label>白名单（不脱敏）</label><textarea class="textarea" name="allow" placeholder="admin@example.com">${esc(allow)}</textarea></div>
-            </div>
-            <div class="field"><label>自定义规则（每行 <span class="code-inline">KIND=正则</span>）</label><textarea class="textarea" name="rules" placeholder="TENANT=acme-[0-9]{6}">${esc(rules)}</textarea><div class="hint">规则区分大小写；KIND 会成为占位符前缀。</div></div>
-            <div class="row wrap" style="gap:18px">
-              <label class="check"><input type="checkbox" name="wordsAnyCase" ${o.wordsAnyCase !== false ? 'checked' : ''}>敏感词忽略大小写</label>
-              <label class="check"><input type="checkbox" name="wordsWhole" ${o.wordsWhole ? 'checked' : ''}>仅匹配完整单词</label>
-            </div>
-            <div class="row"><span class="spacer"></span><button type="submit" class="text primary">保存设置</button></div>
-          </div>
-        </form>
-        <div class="list">
-          <div class="row" style="min-height:46px"><div class="who"><div class="name">实时预览</div><div class="sub">不会保存或上传这段文本</div></div><button class="text action" data-act="mask-preview">预览</button></div>
-          <div class="set-form">
-            <textarea class="textarea" id="maskPreviewIn" rows="5">服务器密码是 password=Hunter2!，邮箱 alice@example.com，令牌 sk-proj-AbCdEfGhIjKlMnOpQrStUv。</textarea>
-            <div class="mask-preview" id="maskPreviewOut">点击“预览”查看脱敏结果。</div>
-            <div class="note" id="maskPreviewHits"></div>
-          </div>
-          <div class="set-note">占位符是确定性的：同一个密码永远是同一个占位符，因此对话可读且可缓存，但无法反推出原值。</div>
+          </button>`).join('') : `<div class="msk-none">这 ${days} 天还没有脱敏记录。与 AI 对话时，命中敏感内容的请求会出现在这里。</div>`}
         </div>
       </div>
     </div>`;
@@ -1810,8 +1750,7 @@
   // can land on to the right. The stage, the trace under it and the request
   // list all read the same records the rest of assh keeps.
   // The three real clients. AI chat and the web terminal are modes inside
-  // the web app, and the gateway is a model endpoint rather than an SSH
-  // client, so they are not separate entry points here.
+  // the web app, so they are not separate entry points here.
   const RT_SRC = {
     web: { label: '网页', color: 'var(--accent)', glyph: '▤' },
     cli: { label: 'CLI', color: 'var(--cyan)', glyph: '>_' },
@@ -1983,108 +1922,6 @@
       </li>`;
     }).join('');
   }
-  // ---------- AI accounts: quota-first routing ----------
-  const RT_AI_POLICY = '额度优先：成员的账号和 Key 统一排序。有余量的订阅中额度最先重置的排第一，以周额度为准；只有 5 小时额度的账号按 5 小时重置，排在更晚重置的周额度之前；月额度已来不及靠每周额度用完的按周重置；用到 90% 以上的，等其他都无法响应时才用；失败后休息中的排最后。';
-  function rtAIAccounts() { return (S.state?.aiAccounts || []).slice(); }
-  function rtWindowLabel(w) { return w === '5h' ? '5 小时' : w === 'month' ? '月额度' : '周额度'; }
-  function rtLeft(ms) {
-    ms = Number(ms) || 0;
-    if (ms <= 0) return '即将重置';
-    const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60;
-    if (h >= 24) return `${Math.floor(h / 24)} 天 ${h % 24} 小时`;
-    if (h > 0) return `${h} 小时 ${m} 分钟`;
-    return `${m} 分钟`;
-  }
-  function rtWhen(iso) {
-    const d = new Date(iso);
-    if (isNaN(d)) return '—';
-    const now = new Date(), p = (n) => String(n).padStart(2, '0');
-    const hm = p(d.getHours()) + ':' + p(d.getMinutes());
-    if (d.toDateString() === now.toDateString()) return '今天 ' + hm;
-    if (d.toDateString() === new Date(now.getTime() + 86400000).toDateString()) return '明天 ' + hm;
-    return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()] + ' ' + hm;
-  }
-  function rtRestWord(msg) {
-    if (!msg) return '失败后休息';
-    const s = String(msg);
-    if (/429|rate/i.test(s)) return '429 · 限流';
-    return trunc(s, 32);
-  }
-  function rtLastGw() {
-    const calls = S.gateway?.calls || [];
-    if (calls.length) return calls[0];
-    const live = (S.rt.live || []).filter((r) => r.kind === 'gateway' && r.call);
-    return live[0]?.call || null;
-  }
-  function rtAIStatsHTML(c) {
-    if (!c) return '';
-    const tok = (c.in || 0) + (c.out || 0);
-    return `<div class="rt-ai-stats">
-      <div><b>${dur(c.ms)}</b><span>耗时</span></div>
-      <div><b>${tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok}</b><span>Token</span></div>
-      <div><b>${c.ttftMs ? dur(c.ttftMs) : '—'}</b><span>首字耗时</span></div>
-      <div><b>${c.speed ? Math.round(c.speed) + ' token/秒' : '—'}</b><span>速度</span></div>
-      <div><b>${c.cache != null && c.cache >= 0 ? (c.cache * 100).toFixed(2) + '%' : '未知'}</b><span>缓存</span></div>
-    </div>`;
-  }
-  function rtAITraceHTML(c) {
-    if (!c) {
-      const first = rtAIAccounts()[0];
-      return `<div class="rt-ai-empty">${first
-        ? `还没有网关调用。下一个请求会先试 <b>${esc(first.name)}</b>（${esc(first.model)}），因为它的额度最先重置。`
-        : '还没有模型账号。点「添加账号」填一个，本地网关就会按额度优先路由。'}</div>`;
-    }
-    const steps = Array.isArray(c.trace) ? c.trace : [];
-    if (!steps.length) return `<div class="rt-ai-empty">这次请求没有留下路由轨迹。</div>`;
-    return `<ol class="rt-ai-trace">${steps.map((st) => `<li class="${esc(st.kind || 'why')}"><i></i><span>${esc(st.text)}</span></li>`).join('')}</ol>`;
-  }
-  function rtTok(c) {
-    const n = (c.in || 0) + (c.out || 0);
-    return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
-  }
-  function rtAIAccountsHTML() {
-    const accts = rtAIAccounts();
-    if (!accts.length) return `<div class="rt-ai-empty">还没有模型账号。点右上角「添加账号」，或先在设置里填写默认模型。</div>`;
-    const calls = S.gateway?.calls || [];
-    return accts.map((a) => {
-      const call = calls.find((c) => c.account === a.name);
-      const usage = a.usage != null && a.usage >= 0 ? Math.round(a.usage * 100) : null;
-      const resting = !!a.resting;
-      const tone = resting ? 'rest' : usage != null && usage >= 90 ? 'hot' : 'ok';
-      const status = resting ? '休息中' : usage != null && usage >= 90 ? '接近用尽' : '可用';
-      return `<li class="rt-ai-acct ${tone}" data-id="${esc(a.id || '')}">
-        <span class="dot"></span>
-        <div class="who"><b>${esc(a.name)}</b><code>${esc(a.model)}</code><span class="pm-chip">${rtWindowLabel(a.quotaWindow)}</span>${a.group ? `<span class="pm-chip soft">${esc(a.group)}</span>` : ''}${call ? `<span class="recent">${dur(call.ms)} · ${rtTok(call)} tok${call.speed ? ' · ' + Math.round(call.speed) + ' t/s' : ''}${call.cache != null && call.cache >= 0 ? ' · 缓存 ' + (call.cache * 100).toFixed(0) + '%' : ''}</span>` : ''}</div>
-        <div class="quota">${usage != null
-          ? `<span class="bar"><i style="width:${Math.min(100, usage)}%"></i></span><em>${usage}%</em>`
-          : `<span class="bar unknown"><i></i></span><em>额度未知</em>`}</div>
-        <div class="reset">${resting
-          ? `<span class="warm">${esc(rtRestWord(a.lastError))} · ${esc(rtWhen(a.cooldownUntil))} 恢复 · 还有 ${esc(rtLeft(a.cooldownMs))}</span>`
-          : `<span>${esc(rtWhen(a.resetAt))} 重置${a.resetInMs > 0 ? ' · 还有 ' + esc(rtLeft(a.resetInMs)) : ''}</span>`}</div>
-        <span class="state">${status}</span>
-        <span class="acts">${a.id ? `<button class="text" data-act="ai-acct-edit" data-id="${esc(a.id)}">编辑</button><button class="text" data-act="ai-acct-reset" data-id="${esc(a.id)}">重置</button>` : ''}</span>
-      </li>`;
-    }).join('');
-  }
-  function rtAIHTML() {
-    const c = rtLastGw();
-    return `<div class="row-head">
-        <span class="label">模型账号</span>
-        <span class="pm-chip up">额度优先</span>
-        <span class="spacer"></span>
-        <span class="note">本地网关按额度优先选择账号</span>
-        <button class="text" data-act="ai-acct-add">添加账号</button>
-        <button class="text" data-act="nav" data-page="gateway">网关调用 ›</button>
-      </div>
-      <div class="rt-ai-policy">${RT_AI_POLICY}</div>
-      <ol class="rt-ai-list">${rtAIAccountsHTML()}</ol>
-      <div class="rt-ai-last">
-        <div class="row-head"><span class="label">最近一个请求是怎么路由的</span><span class="spacer"></span>${c ? `<span class="note">${esc(c.agent || '客户端')} · ${esc(clock(c.at))}</span>` : ''}</div>
-        ${rtAIStatsHTML(c)}
-        ${rtAITraceHTML(c)}
-      </div>`;
-  }
-
   function rtReqRow(r) {
     const s = rtSrc(r.source), tone = rtTone(r);
     return `<button class="rt-req ${tone} ${S.rt.sel === r.id ? 'on' : ''}" data-act="rt-select" data-id="${esc(r.id)}">
@@ -2108,7 +1945,6 @@
     const s = rtSrc(r.source), tone = rtTone(r);
     const run = r.run || S.rt.detail[r.id] || null;
     const host = rtHostByName(r.host);
-    const gw = r.call || {};
     const steps = [['入口', `${s.label} · ${clock(r.at)}`, 'ok']];
     if (r.kind === 'run') {
       const riskWord = r.risk === 'destructive' ? '破坏性' : r.risk === 'caution' ? '需确认' : '只读';
@@ -2122,37 +1958,13 @@
       steps.push(['SSH 执行', rtName(r.host), 'muted']);
     } else if (r.kind === 'terminal') {
       steps.push(['终端会话', r.command === '关闭终端' ? '双向 PTY 已断开' : '双向 PTY 已连接', r.command === '关闭终端' ? 'muted' : 'ok']);
-    } else if (r.kind === 'gateway') {
-      steps.push(['脱敏', r.redacted ? `${r.redacted} 处已替换` : '未命中敏感内容', 'ok']);
-      if (gw.account) steps.push(['账号', `${gw.account}${gw.group ? ' · ' + gw.group : ''}`, 'ok']);
-      steps.push(['本地模型', `${gw.model || '模型'}${r.durationMs ? ' · ' + dur(r.durationMs) : ''}`, tone]);
-      for (const st of (gw.trace || [])) {
-        if (st.kind === 'chosen') continue;
-        steps.push([st.kind === 'rest' ? '休息' : '决策', st.text, st.kind === 'rest' ? 'warn' : 'ok']);
-      }
-      if (gw.trace?.some((x) => x.kind === 'chosen')) {
-        steps.push(['完成', gw.trace.find((x) => x.kind === 'chosen').text, tone]);
-      }
     } else {
       steps.push(['事件', r.command, 'ok']);
     }
     const stepHTML = steps.map(([t, sub, cls]) => `<li class="${cls}"><i class="rt-sdot"></i><div><div class="rt-st">${esc(t)}</div><div class="rt-ss">${esc(sub)}</div></div></li>`).join('');
     const stream = S.evRuns.get(r.id)?.stream || '';
     const out = run ? [run.stdout, run.stderr].filter(Boolean).join('\n') : stream;
-    let body;
-    if (r.kind === 'gateway') {
-      const c = gw;
-      const stats = [
-        `${c.model || '模型'} · ${c.in || 0} in / ${c.out || 0} out · ${c.ms || 0}ms`,
-        c.ttftMs ? `首字 ${c.ttftMs}ms · ${c.speed ? Math.round(c.speed) + ' token/秒' : ''}` : '',
-        c.cache != null && c.cache >= 0 ? `缓存命中 ${(c.cache * 100).toFixed(2)}%` : '缓存命中未知',
-        (c.kinds || []).length ? '脱敏类型：' + c.kinds.join('，') : '',
-        c.agent ? '客户端：' + c.agent : '',
-      ].filter(Boolean);
-      body = esc(stats.join('\n') + (c.prompt ? '\n\n请求：' + c.prompt : '') + (c.reply ? '\n\n回复：' + c.reply : ''));
-    } else {
-      body = out ? esc(out) : (r.status === 'running' ? '命令仍在执行，输出会实时出现在这里。' : '输出尚未读取。');
-    }
+    const body = out ? esc(out) : (r.status === 'running' ? '命令仍在执行，输出会实时出现在这里。' : '输出尚未读取。');
     if (r.kind === 'run' && r.status !== 'running' && !run && !S.rt.detail[r.id] && !S.rt.loading[r.id]) queueMicrotask(() => loadRunDetail(r.id));
     return `<div class="rt-log-head">
       <span class="rt-lh-src" style="--agent:${s.color}"><i></i>${s.label}</span>
@@ -2212,8 +2024,6 @@
     const vis = rtVisible(feed);
     const hosts = rtHosts();
     if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
-    const ai = $('#rtAI');
-    if (ai) ai.innerHTML = rtAIHTML();
     const srcs = $('#rtSrcs');
     if (srcs) srcs.innerHTML = rtSrcsHTML(feed);
     const accts = $('#rtAccts');
@@ -2472,8 +2282,6 @@
         <button class="text" data-act="nav-settings">设置 ›</button>
       </div>
 
-      <div class="section rt-ai" id="rtAI">${rtAIHTML()}</div>
-
       <section class="rt" id="rtStageWrap">
         <div class="rt-top">
           <div class="rt-toprow">
@@ -2541,175 +2349,169 @@
     return '<span class="status-line online"><span class="dot"></span>在线</span>';
   }
 
-  // ---------------------------------------------------------------- gateway
-  async function loadGateway() {
-    try { S.gateway = await api('/gateway'); }
-    catch (e) { toast('读取网关失败', e.message, 'err'); S.gateway = { calls: [] }; }
-  }
-  function viewGateway() {
-    const g = S.gateway || { calls: [] };
-    const base = g.url || (location.origin + '/v1');
-    const key = g.token || '';
-    const keyShown = S.gwKeyShown && key;
-    const calls = g.calls || [];
-    return `<div class="page-enter">
-      <div class="toolbar">
-        <span class="note">OpenAI 兼容接口 · 密钥与脱敏都在本机</span>
-        <span class="spacer"></span>
-        <button class="text" data-act="gw-refresh">刷新</button>
-        <button class="text action" data-act="gw-clear">清空调用记录</button>
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">本地网关</span><span class="spacer"></span>${g.configured ? '<span class="status-line online"><span class="dot"></span>运行中</span>' : '<span class="pm-chip bad">未配置模型</span>'}</div>
-        <div class="list gwcard">
-          <div class="row gw">
-            <span class="ic">${ic('gateway', 20)}</span>
-            <div class="gw-main">
-              <div class="gw-name">assh gateway <span class="pm-chip ${g.configured ? 'up' : 'bad'}">${g.configured ? 'ready' : 'setup'}</span></div>
-              <div class="gw-sub">任意 OpenAI 兼容客户端都能连到这里；请求先在本机脱敏，再发往 ${esc(g.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容')} 提供商。</div>
-            </div>
-            <code class="gw-url">${esc(base)}</code>
-            <button class="text" data-act="copy" data-copy="${esc(base)}">复制</button>
-          </div>
-          <div class="row gw">
-            <span class="ic">${ic('shield', 18)}</span>
-            <div class="gw-main">
-              <div class="gw-name">本地回环</div>
-              <div class="gw-sub">只监听这台机器；局域网与公网无法直接访问。密钥不会写入请求日志。</div>
-            </div>
-            <span class="pm-chip soft">127.0.0.1</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">连接</span><span class="spacer"></span><span class="note">把下面两行填进客户端的 Base URL 与 API Key</span></div>
-        <div class="list connect">
-          <div class="row"><span class="k">Base URL</span><div class="v"><code>${esc(base)}</code><span class="spacer"></span><button class="text" data-act="copy" data-copy="${esc(base)}">复制</button></div></div>
-          <div class="row"><span class="k">API Key</span><div class="v"><code>${key ? (keyShown ? esc(key) : '••••••••••••••••') : '无需密钥（未启用鉴权）'}</code><span class="spacer"></span>
-            ${key ? `<button class="text" data-act="gw-key-toggle">${keyShown ? '隐藏' : '显示'}</button><button class="text" data-act="copy" data-copy="${esc(key)}">复制</button>` : ''}
-          </div></div>
-          <div class="row"><span class="k">协议</span><div class="v"><span class="pm-chip">OpenAI chat/completions</span><span class="pm-chip soft">stream 可选</span></div></div>
-          <div class="row"><span class="k">模型</span><div class="v"><code>${esc(g.model || '未配置')}</code><span class="spacer"></span><a class="text" href="#settings">修改</a></div></div>
-          <p class="usage-note" style="padding:0 12px 11px">示例：<code>curl ${esc(base)}/chat/completions -H "Authorization: Bearer $ASSH_KEY" -H "Content-Type: application/json" -d '{"model":"${esc(g.model || 'model')}","messages":[{"role":"user","content":"你好"}]}'</code></p>
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">模型</span><span class="spacer"></span><span class="note">来自设置中的提供商</span></div>
-        <div class="list">
-          ${g.configured ? `<div class="row model"><span class="ic">${ic('ai', 17)}</span><div class="who"><div class="name">${esc(g.model)}</div><div class="sub">${esc(g.protocol === 'anthropic' ? 'Anthropic Messages' : 'OpenAI 兼容')}${g.keySet ? ' · 密钥已保存' : ' · 未保存密钥'}</div></div><span class="pm-chip up">default</span></div>` :
-            emptyState('✳', '还没有模型', '先在设置里填写协议、接口地址、模型与 API Key。', '<a class="text primary" href="#settings">打开设置</a>')}
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">最近调用</span><span class="spacer"></span><span class="note">${calls.length ? calls.length + ' 条' : '等待客户端连接'}</span></div>
-        <div class="list">
-          ${calls.length ? calls.map((c) => `<div class="call">
-            <span class="time">${clock(c.at)}</span>
-            <span class="agent">${esc(c.agent || '客户端')}</span>
-            <span class="model">${esc(c.model)}</span>
-            <span class="msk-kinds">${(c.kinds || []).map((k) => `<span class="msk-kind hit">${esc(k)}</span>`).join('')}${c.masked ? `<span class="msk-kind hit">×${c.masked}</span>` : ''}</span>
-            <span class="spacer"></span>
-            <span class="result">${c.status === 'success' ? '<span style="color:var(--green)">✓</span>' : '<span style="color:var(--red)">✕</span>'} ${c.in + c.out} tok · ${c.ms}ms</span>
-          </div>`).join('') : emptyState('⌁', '还没有调用', '把 Base URL 与 API Key 填进任意 OpenAI 兼容客户端，调用记录会实时出现在这里。')}
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">设置</span></div>
-        <div class="list">
-          <div class="row click" data-act="gw-settings"><span class="ic">${ic('ai', 18)}</span><div class="who"><div class="name">使用自己的模型</div><div class="sub">协议、接口地址、模型、API Key 与系统提示词</div></div><span class="note">设置 →</span></div>
-          <div class="row"><span class="ic">${ic('shield', 18)}</span><div class="who"><div class="name">强制脱敏</div><div class="sub">网关请求始终经过本机脱敏引擎，模型回复中的占位符在返回前恢复。</div></div><span class="pm-chip up">始终开启</span></div>
-        </div>
-      </div>
-    </div>`;
-  }
-
   // ---------------------------------------------------------------- settings
   async function loadSettings() {
     try { S.settings = await api('/settings'); } catch (_) { S.settings = null; }
   }
-  function viewSettings() {
+  const SET_TABS = [['general', '通用'], ['models', '模型'], ['privacy', '隐私'], ['data', '数据'], ['about', '关于']];
+  function setSeg(act, cur, opts) {
+    return `<div class="set-seg">${opts.map(([v, label]) => `<button type="button" class="${cur === v ? 'on' : ''}" data-act="${act}" data-v="${v}">${label}</button>`).join('')}</div>`;
+  }
+  function setSwitch(act, on, title = '') {
+    return `<label class="switch" title="${esc(title)}"><input type="checkbox" data-act="${act}" ${on ? 'checked' : ''}><i></i></label>`;
+  }
+  function aiModelOptions(cur) {
+    const list = (S.aiModels || []).slice();
+    if (cur && !list.some((m) => m.id === cur)) list.unshift({ id: cur, name: cur });
+    if (!list.length) return '<option value="">先获取模型…</option>';
+    return '<option value="">选择模型…</option>' + list.map((m) => `<option value="${esc(m.id)}" ${m.id === cur ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? m.name + ' · ' + m.id : m.id)}</option>`).join('');
+  }
+  function settingsGeneral() {
+    const st = S.settings || {};
+    const theme = window.asshTheme?.get() || 'system';
+    const size = window.asshSize?.get() || 'default';
+    const motion = !!window.asshMotion?.get();
+    return `<div class="list prefs">
+      <div class="row pref"><div class="who"><div class="name">外观</div><div class="sub">浅色、深色，或跟随系统</div></div>${setSeg('theme-set', theme, [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']])}</div>
+      <div class="row pref"><div class="who"><div class="name">文本大小</div><div class="sub">影响整个工作台的阅读密度</div></div>${setSeg('size-set', size, [['small', '小'], ['default', '默认'], ['large', '大']])}</div>
+      <div class="row pref"><div class="who"><div class="name">减少动效</div><div class="sub">关闭鸟、路由飞行与页面过渡</div></div>${setSwitch('pref-motion', motion)}</div>
+      <div class="row pref"><div class="who"><div class="name">语言</div><div class="sub">界面文字</div></div><span class="pm-chip">简体中文</span></div>
+      <div class="row pref"><div class="who"><div class="name">路由页隐藏主机名</div><div class="sub">共享屏幕时用编号代替名称与地址</div></div>${setSwitch('pref-hide', S.rt.hide)}</div>
+    </div>
+    <div class="row-head"><span class="label">安全与审批</span><span class="spacer"></span><span class="note">所有入口共用同一套策略</span></div>
+    <form class="list" data-form="security">
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">全局只读模式</div><div class="sr-desc">所有人（包括 AI）只能执行只读诊断命令，写操作一律拒绝。</div></div><label class="switch"><input type="checkbox" name="readOnlyAll" ${st.readOnlyAll ? 'checked' : ''}><i></i></label></div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">破坏性操作审批</div><div class="sr-desc">删除、重启、停止服务、清库等命令必须由人批准。</div></div><span class="pm-chip up">始终开启</span></div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">访问令牌</div><div class="sr-desc">${st.authRequired ? 'API 与网页需要本地 256 位令牌。' : '<span style="color:var(--red)">令牌已关闭，仅建议在本机回环地址使用。</span>'}</div></div><span class="pm-chip ${st.authRequired ? 'up' : 'bad'}">${st.authRequired ? '已启用' : '已关闭'}</span></div>
+      <div class="row"><span class="spacer"></span><button type="submit" class="text primary">保存安全设置</button></div>
+    </form>`;
+  }
+  function settingsModels() {
     const ai = S.state?.ai || {};
     const st = S.settings || {};
     const model = ai.model || '';
-    return `<div class="page-enter set-page">
+    return `<form class="list" data-form="ai">
       <div class="row-head"><span class="label">AI 提供商</span><span class="spacer"></span>${S.state?.aiConfigured ? '<span class="status-line online"><span class="dot"></span>已配置</span>' : '<span class="pm-chip bad">未配置</span>'}<span class="note">OpenAI 兼容或 Anthropic Messages</span></div>
-      <form class="list" data-form="ai">
-        <div class="set-form">
-          <div class="grid2">
-            <div class="field"><label>协议</label><select class="select" name="protocol">
-              <option value="openai" ${ai.protocol !== 'anthropic' ? 'selected' : ''}>OpenAI 兼容</option>
-              <option value="anthropic" ${ai.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages</option>
-            </select></div>
-            <div class="field"><label>模型</label><input class="input" name="model" value="${esc(model)}" placeholder="gpt-4.1 / claude-sonnet-4"></div>
-            <div class="field"><label>接口地址</label><input class="input" name="baseUrl" value="${esc(ai.baseUrl || '')}" placeholder="https://api.openai.com/v1"><div class="hint">留空使用官方地址；可填自建网关</div></div>
-            <div class="field"><label>API Key ${ai.apiKeySet ? '（已保存）' : ''}</label><input class="input" type="password" name="apiKey" autocomplete="new-password" placeholder="${ai.apiKeySet ? '已保存 ' + esc(ai.apiKeyHint || '') + '，留空不变' : 'sk-…'}"></div>
-            <div class="field"><label>温度</label><input class="input" name="temperature" type="number" min="0" max="2" step="0.05" value="${ai.temperature ?? 0.2}"></div>
-            <div class="field"><label>最大输出 tokens</label><input class="input" name="maxTokens" type="number" min="256" max="32768" step="128" value="${ai.maxTokens ?? 4096}"></div>
-          </div>
-          <div class="field"><label>附加系统提示词</label><textarea class="textarea" name="systemPrompt" rows="3" placeholder="例如：所有生产环境变更前先检查备份。">${esc(ai.systemPrompt || '')}</textarea></div>
-          <div class="row"><span class="note">密钥加密保存在本机，接口只返回掩码提示。</span><span class="spacer"></span><button type="submit" class="text primary">保存</button></div>
+      <div class="set-form">
+        <div class="grid2">
+          <div class="field"><label>协议</label><select class="select" name="protocol">
+            <option value="openai" ${ai.protocol !== 'anthropic' ? 'selected' : ''}>OpenAI 兼容</option>
+            <option value="anthropic" ${ai.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages</option>
+          </select></div>
+          <div class="field"><label>接口地址</label><input class="input" name="baseUrl" value="${esc(ai.baseUrl || '')}" placeholder="https://api.openai.com/v1"><div class="hint">留空使用官方地址；可填自建网关或中转站</div></div>
         </div>
-      </form>
-
-      <div class="row-head"><span class="label">安全与审批</span><span class="spacer"></span><span class="note">所有入口共用同一套策略</span></div>
-      <form class="list" data-form="security">
-        <div class="setting-row"><div class="sr-main"><div class="sr-title">全局只读模式</div><div class="sr-desc">所有人（包括 AI）只能执行只读诊断命令，写操作一律拒绝。</div></div><label class="switch"><input type="checkbox" name="readOnlyAll" ${st.readOnlyAll ? 'checked' : ''}><i></i></label></div>
-        <div class="setting-row"><div class="sr-main"><div class="sr-title">启用脱敏</div><div class="sr-desc">AI 请求始终强制脱敏密钥与凭据，此项控制个人数据与自定义词。</div></div><label class="switch"><input type="checkbox" name="maskEnabled" ${st.maskEnabled !== false ? 'checked' : ''}><i></i></label></div>
-        <div class="setting-row"><div class="sr-main"><div class="sr-title">破坏性操作审批</div><div class="sr-desc">删除、重启、停止服务、清库等命令必须由人批准。</div></div><span class="pm-chip up">始终开启</span></div>
-        <div class="setting-row"><div class="sr-main"><div class="sr-title">访问令牌</div><div class="sr-desc">${st.authRequired ? 'API 与网页需要本地 256 位令牌。' : '<span style="color:var(--red)">令牌已关闭，仅建议在本机回环地址使用。</span>'}</div></div><span class="pm-chip ${st.authRequired ? 'up' : 'bad'}">${st.authRequired ? '已启用' : '已关闭'}</span></div>
-        <div class="row"><span class="spacer"></span><button type="submit" class="text primary">保存</button></div>
-      </form>
-
-      <div class="set-grid">
-        <div class="section">
-          <div class="row-head"><span class="label">给 AI Agent 的接口</span><span class="spacer"></span><span class="note">CLI 与 MCP 共用同一套策略</span></div>
-          <div class="list">
-            <div class="row"><span class="ic">${ic('terminal', 18)}</span><div class="who"><div class="name">MCP（stdio）</div><div class="sub">assh mcp · list_hosts / probe_host / run_command / read_file / list_dir / service_action / get_history</div></div><button class="text" data-act="copy" data-copy="assh mcp">复制</button></div>
-            <div class="set-form"><pre class="mask-preview" style="min-height:0;margin:0">{
-  "mcpServers": {
-    "assh": { "command": "assh", "args": ["mcp"] }
+        <div class="field"><label>API Key ${ai.apiKeySet ? '（已保存）' : ''}</label><input class="input" type="password" name="apiKey" autocomplete="new-password" placeholder="${ai.apiKeySet ? '已保存 ' + esc(ai.apiKeyHint || '') + '，留空不变' : 'sk-…'}"><div class="hint">密钥加密保存在本机，接口只返回掩码提示。</div></div>
+        <div class="field"><label>模型</label>
+          <div class="model-pick">
+            <select class="select" name="model">${aiModelOptions(model)}</select>
+            <button type="button" class="text action" data-act="ai-fetch">获取模型</button>
+          </div>
+          <div class="hint">填好地址与 Key 后点“获取模型”，assh 会读取提供商的 /models 列表，再从下拉里选择。 <button type="button" class="text" data-act="ai-manual">手动填写</button></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label>温度</label><input class="input" name="temperature" type="number" min="0" max="2" step="0.05" value="${ai.temperature ?? 0.2}"></div>
+          <div class="field"><label>最大输出 tokens</label><input class="input" name="maxTokens" type="number" min="256" max="32768" step="128" value="${ai.maxTokens ?? 4096}"></div>
+        </div>
+        <div class="field"><label>附加系统提示词</label><textarea class="textarea" name="systemPrompt" rows="3" placeholder="例如：所有生产环境变更前先检查备份。">${esc(ai.systemPrompt || '')}</textarea></div>
+        <div class="row"><span class="note">保存后，对话与 MCP 共用这套模型。</span><span class="spacer"></span><button type="submit" class="text primary">保存模型设置</button></div>
+      </div>
+    </form>
+    <div class="list">
+      <div class="row"><span class="ic">${ic('ai', 18)}</span><div class="who"><div class="name">当前模型</div><div class="sub mono">${esc(model || '尚未选择')}</div></div><span class="pm-chip ${S.state?.aiConfigured ? 'up' : 'bad'}">${S.state?.aiConfigured ? '就绪' : '未配置'}</span></div>
+      <div class="row"><span class="ic">${ic('shield', 18)}</span><div class="who"><div class="name">请求前脱敏</div><div class="sub">AI 请求始终强制脱敏密钥与凭据，个人数据按隐私设置处理。</div></div><span class="pm-chip up">始终开启</span></div>
+      <div class="row"><span class="ic">${ic('chart', 18)}</span><div class="who"><div class="name">累计 tokens</div><div class="sub">本机记录，不发送到别处</div></div><span class="note">${S.state?.stats?.aiTokens ?? 0}</span></div>
+    </div>`;
   }
-}</pre></div>
-            <div class="row"><span class="ic">${ic('gateway', 18)}</span><div class="who"><div class="name">本地网关</div><div class="sub">OpenAI 兼容端点，任意客户端都能调用</div></div><a class="text" href="#gateway">打开 →</a></div>
-            <div class="set-form"><pre class="mask-preview" style="min-height:0;margin:0">assh host ls
-assh run web1 "df -h"
-assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
-          </div>
+  function settingsPrivacy() {
+    const data = S.masking;
+    if (!data) return '<div class="list"><div class="skeleton" style="height:120px;margin:14px"></div></div>';
+    const o = data.options || {};
+    const words = (o.words || []).join('\n');
+    const allow = (o.allow || []).join('\n');
+    const rules = (o.rules || []).map((r) => `${r.kind}=${r.regex}`).join('\n');
+    return `<form class="list" data-form="masking">
+      <div class="row"><div class="who"><div class="name">脱敏</div><div class="sub">保存后立即对 AI 请求生效</div></div><label class="switch"><input type="checkbox" name="enabled" ${o.enabled !== false ? 'checked' : ''}><i></i></label></div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">密钥与令牌</div><div class="sr-desc">私钥、JWT、云厂商密钥、GitHub / OpenAI / Anthropic 令牌、password= / api_key: 赋值</div></div><label class="switch"><input type="checkbox" name="secrets" ${o.secrets !== false ? 'checked' : ''}><i></i></label></div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">个人数据</div><div class="sr-desc">邮箱、手机号、身份证号、银行卡、UUID</div></div><label class="switch"><input type="checkbox" name="personal" ${o.personal !== false ? 'checked' : ''}><i></i></label></div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">内网 IP</div><div class="sr-desc">把 IPv4 地址也视作敏感信息</div></div><label class="switch"><input type="checkbox" name="hostnames" ${o.hostnames ? 'checked' : ''}><i></i></label></div>
+      <div class="set-form">
+        <div class="grid2">
+          <div class="field"><label>自定义敏感词（每行一个）</label><textarea class="textarea" name="words" placeholder="项目代号&#10;客户名称">${esc(words)}</textarea></div>
+          <div class="field"><label>白名单（不脱敏）</label><textarea class="textarea" name="allow" placeholder="admin@example.com">${esc(allow)}</textarea></div>
         </div>
-
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <div class="section">
-            <div class="row-head"><span class="label">本机数据</span></div>
-            <div class="list">
-              <div class="row"><div class="who"><div class="name">版本</div></div><span class="note">${esc(st.version || S.state?.server?.version || '')}</span></div>
-              <div class="row"><div class="who"><div class="name">数据目录</div><div class="sub mono">${esc(st.dataDir || '~/.assh')}</div></div></div>
-              <div class="row"><div class="who"><div class="name">脱敏映射</div></div><span class="note">${st.maskedCount ?? 0} 条</span></div>
-              <div class="row"><div class="who"><div class="name">服务器</div></div><span class="note">${S.state?.stats?.hosts ?? 0} 台</span></div>
-              <div class="row"><div class="who"><div class="name">启动于</div></div><span class="note">${S.state?.server?.started ? new Date(S.state.server.started).toLocaleString('zh-CN') : '—'}</span></div>
-              <div class="row"><a class="text action" href="/api/export" download>导出数据（不含凭据）</a><span class="spacer"></span><button class="text" data-act="copy" data-copy="assh mcp">复制 MCP 命令</button></div>
-            </div>
-          </div>
-          <div class="section">
-            <div class="row-head"><span class="label">快捷键</span></div>
-            <div class="list">
-              <div class="row"><div class="who"><div class="name">命令面板</div></div><span class="kbd">⌘K</span></div>
-              <div class="row"><div class="who"><div class="name">在对话中发送</div></div><span class="kbd">⌘↵</span></div>
-              <div class="row"><div class="who"><div class="name">关闭弹层</div></div><span class="kbd">Esc</span></div>
-            </div>
-          </div>
-          <div class="section">
-            <div class="row-head"><span class="label">关于</span></div>
-            <div class="list"><div class="set-note">assh 是本地优先的 SSH 运维台。凭据只留在本机，浏览器与 AI 都拿不到明文；所有命令都先经过风险分类与脱敏。界面与动效致敬 magpie（MIT）。</div></div>
-          </div>
+        <div class="field"><label>自定义规则（每行 <span class="code-inline">KIND=正则</span>）</label><textarea class="textarea" name="rules" placeholder="TENANT=acme-[0-9]{6}">${esc(rules)}</textarea><div class="hint">规则区分大小写；KIND 会成为占位符前缀。</div></div>
+        <div class="row wrap" style="gap:18px">
+          <label class="check"><input type="checkbox" name="wordsAnyCase" ${o.wordsAnyCase !== false ? 'checked' : ''}>敏感词忽略大小写</label>
+          <label class="check"><input type="checkbox" name="wordsWhole" ${o.wordsWhole ? 'checked' : ''}>仅匹配完整单词</label>
+        </div>
+        <div class="row"><span class="note">占位符是确定性的：同一个值永远是同一个占位符。</span><span class="spacer"></span><button type="submit" class="text primary">保存脱敏设置</button></div>
+      </div>
+    </form>
+    <div class="set-grid">
+      <div class="section">
+        <div class="row-head"><span class="label">试一试</span><span class="spacer"></span><span class="note">不会保存或上传这段文本</span></div>
+        <div class="list"><div class="set-form">
+          <textarea class="textarea" id="maskPreviewIn" rows="5">服务器密码是 password=Hunter2!，邮箱 alice@example.com，令牌 sk-proj-AbCdEfGhIjKlMnOpQrStUv。</textarea>
+          <div class="mask-preview" id="maskPreviewOut">点击“预览”查看脱敏结果。</div>
+          <div class="note" id="maskPreviewHits"></div>
+          <div class="row"><span class="spacer"></span><button type="button" class="text action" data-act="mask-preview">预览</button></div>
+        </div></div>
+      </div>
+      <div class="section">
+        <div class="row-head"><span class="label">记录</span></div>
+        <div class="list">
+          <div class="row click" data-act="mask-settings-link"><span class="ic">${ic('shield', 18)}</span><div class="who"><div class="name">脱敏记录</div><div class="sub">每条请求命中的规则与模型实际收到的文本</div></div><span class="note">打开脱敏页 →</span></div>
+          <div class="row"><span class="ic">${ic('lock', 18)}</span><div class="who"><div class="name">本地映射</div><div class="sub">占位符与原值的对应关系用本机密钥加密保存</div></div><span class="note">${data.masked || 0} 条</span></div>
         </div>
       </div>
     </div>`;
   }
+  function settingsData() {
+    const st = S.settings || {};
+    return `<div class="list prefs">
+      <div class="row pref"><div class="who"><div class="name">版本</div><div class="sub">assh</div></div><span class="note">${esc(st.version || S.state?.server?.version || '')}</span></div>
+      <div class="row pref"><div class="who"><div class="name">数据目录</div><div class="sub mono">${esc(st.dataDir || '~/.assh')}</div></div></div>
+      <div class="row pref"><div class="who"><div class="name">脱敏映射</div><div class="sub">只保存在这台机器上</div></div><span class="note">${st.maskedCount ?? 0} 条</span></div>
+      <div class="row pref"><div class="who"><div class="name">服务器</div></div><span class="note">${S.state?.stats?.hosts ?? 0} 台</span></div>
+      <div class="row pref"><div class="who"><div class="name">启动于</div></div><span class="note">${S.state?.server?.started ? new Date(S.state.server.started).toLocaleString('zh-CN') : '—'}</span></div>
+      <div class="row pref"><div class="who"><div class="name">导出数据</div><div class="sub">不含密码、私钥与 API Key</div></div><a class="text action" href="/api/export" download>导出</a></div>
+    </div>
+    <div class="section">
+      <div class="row-head"><span class="label">给 AI Agent 的接口</span><span class="spacer"></span><span class="note">CLI 与 MCP 共用同一套策略</span></div>
+      <div class="list">
+        <div class="row"><span class="ic">${ic('terminal', 18)}</span><div class="who"><div class="name">MCP（stdio）</div><div class="sub">list_hosts / probe_host / run_command / read_file / list_dir / service_action / get_history</div></div><button class="text" data-act="copy" data-copy="assh mcp">复制</button></div>
+        <div class="set-form"><pre class="mask-preview" style="min-height:0;margin:0">{
+  "mcpServers": {
+    "assh": { "command": "assh", "args": ["mcp"] }
+  }
+}</pre></div>
+        <div class="row"><span class="ic">${ic('ai', 18)}</span><div class="who"><div class="name">CLI 对话</div><div class="sub">assh chat "检查所有服务器的磁盘并给出清理建议"</div></div><button class="text" data-act="copy" data-copy="assh chat &quot;检查所有服务器的磁盘并给出清理建议&quot;">复制</button></div>
+      </div>
+    </div>`;
+  }
+  function settingsAbout() {
+    return `<div class="list prefs">
+      <div class="row pref"><div class="who"><div class="name">assh</div><div class="sub">本地优先的 AI 原生 SSH 运维台。凭据只留在本机，浏览器与 AI 都拿不到明文；所有命令都先经过风险分类与脱敏。</div></div></div>
+      <div class="row pref"><div class="who"><div class="name">界面与动效</div><div class="sub">致敬 magpie（MIT）；路由舞台、分组、脱敏与设置沿用它的语法。</div></div></div>
+      <div class="row pref"><div class="who"><div class="name">快捷键</div><div class="sub">命令面板 ⌘K · 发送 ⌘↵ · 关闭弹层 Esc</div></div><span class="kbd">⌘K</span></div>
+      <div class="row pref"><div class="who"><div class="name">许可</div><div class="sub">MIT · 详见仓库里的 LICENSE 与 ATTRIBUTION</div></div></div>
+    </div>`;
+  }
+  function viewSettings() {
+    if (!S.settings) return '<div class="page-enter"><div class="list"><div class="skeleton" style="height:120px;margin:14px"></div></div></div>';
+    const tab = SET_TABS.some(([id]) => id === S.setTab) ? S.setTab : 'general';
+    const pages = { general: settingsGeneral, models: settingsModels, privacy: settingsPrivacy, data: settingsData, about: settingsAbout };
+    return `<div class="page-enter set-view">
+      <div class="row-head set-head">
+        <div class="warm-tabs set-tabs" role="tablist" aria-label="设置">
+          ${SET_TABS.map(([id, label]) => `<button type="button" role="tab" class="${tab === id ? 'on' : ''}" aria-selected="${tab === id}" data-act="set-tab" data-v="${id}">${label}</button>`).join('')}
+        </div>
+        <input class="sess-filter set-q" id="setQ" type="search" spellcheck="false" autocomplete="off" placeholder="查找设置" aria-label="查找设置">
+      </div>
+      <section class="set-page" data-setpage="${tab}">${pages[tab]()}</section>
+    </div>`;
+  }
+
 
   // ---------------------------------------------------------------- approvals
   function openApprovalModal(a) {
@@ -2873,6 +2675,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     try {
       await api('/masking', { method: 'PUT', body });
       S.masking = await api('/masking');
+      S.maskLog = S.masking.recent || S.maskLog;
       toast('脱敏设置已保存', '', 'ok');
       render();
     } catch (e) { toast('保存失败', e.message, 'err'); }
@@ -2899,6 +2702,54 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     'rt-refresh': async () => { await refreshState(false); rtRefresh(); },
     'nav-routing': () => navigate('routing'),
     'nav-groups': () => navigate('groups'),
+    'set-tab': (el) => {
+      S.setTab = el.dataset.v || 'general';
+      try { localStorage.setItem('assh.setTab', S.setTab); } catch (_) {}
+      render();
+    },
+    'theme-set': (el) => { window.asshTheme?.set(el.dataset.v || 'system'); syncThemeButton(); render(); },
+    'size-set': (el) => { window.asshSize?.set(el.dataset.v || 'default'); render(); },
+    'pref-motion': (el) => { window.asshMotion?.set(!!el.checked); },
+    'pref-hide': (el) => { S.rt.hide = !!el.checked; render(); },
+    'ai-fetch': async (el) => {
+      const form = el.closest('form');
+      if (!form) return;
+      const fd = new FormData(form);
+      const body = {
+        protocol: String(fd.get('protocol') || 'openai'),
+        baseUrl: String(fd.get('baseUrl') || '').trim(),
+        apiKey: String(fd.get('apiKey') || '').trim(),
+      };
+      const old = el.textContent;
+      el.textContent = '获取中…';
+      el.classList.add('refreshing');
+      try {
+        const r = await api('/ai/models', { method: 'POST', body });
+        S.aiModels = r.models || [];
+        const sel = form.querySelector('[name="model"]');
+        const cur = sel?.value || S.state?.ai?.model || '';
+        if (sel) sel.innerHTML = aiModelOptions(cur);
+        if (sel && !sel.value && S.aiModels[0]) sel.value = S.aiModels[0].id;
+        toast('已获取模型', `${S.aiModels.length} 个可选`, 'ok');
+      } catch (e) { toast('获取模型失败', e.message, 'err'); }
+      finally { el.textContent = old; el.classList.remove('refreshing'); }
+    },
+    'ai-manual': (el) => {
+      const form = el.closest('form');
+      const sel = form?.querySelector('select[name="model"]');
+      if (!sel) return;
+      const input = document.createElement('input');
+      input.className = 'input';
+      input.name = 'model';
+      input.placeholder = 'gpt-4.1 / claude-sonnet-4-5';
+      input.value = sel.value || S.state?.ai?.model || '';
+      sel.replaceWith(input);
+      input.focus();
+      el.remove();
+    },
+    'mask-range': (el) => { S.maskRange = Number(el.dataset.v) === 7 ? 7 : 30; render(); },
+    'mask-settings': () => { S.setTab = 'privacy'; try { localStorage.setItem('assh.setTab', 'privacy'); } catch (_) {} navigate('settings'); },
+    'mask-settings-link': () => navigate('masking'),
     'rt-hide': () => { S.rt.hide = !S.rt.hide; render(); },
     'rt-depth': () => {
       S.rt.depth = S.rt.depth === 'all' ? 'online' : S.rt.depth === 'online' ? 'active' : 'all';
@@ -2964,27 +2815,6 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
       const bad = rtVisible(rtFeed()).find((r) => ['failed', 'timeout', 'denied', 'error'].includes(r.status));
       if (bad) selectRouting(bad.id);
       else toast('没有失败请求', '最近一段时间内一切正常', 'ok');
-    },
-    'ai-acct-add': () => openAccountForm(),
-    'ai-acct-edit': (el) => openAccountForm(el.dataset.id),
-    'ai-acct-reset': async (el) => {
-      try {
-        await api('/ai/accounts/' + encodeURIComponent(el.dataset.id) + '/reset', { method: 'POST', body: {} });
-        toast('额度已重置', '', 'ok');
-        await refreshState(true);
-        if (S.page === 'routing' || S.page === 'settings') render();
-      } catch (e) { toast('重置失败', e.message, 'err'); }
-    },
-    'ai-acct-delete': async (el) => {
-      const a = rtAIAccounts().find((x) => x.id === el.dataset.id);
-      if (!await confirmModal('删除账号', `将删除 <b>${esc(a?.name || '')}</b> 及其保存的 Key。`, '删除')) return;
-      try {
-        await api('/ai/accounts/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
-        closeModal();
-        toast('已删除', a?.name || '', 'ok');
-        await refreshState(true);
-        if (S.page === 'routing' || S.page === 'settings') render();
-      } catch (e) { toast('删除失败', e.message, 'err'); }
     },
     'host-add': () => openHostForm(),
     'host-edit': (el) => openHostForm(hostById(el.dataset.id)),
@@ -3155,14 +2985,6 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     'mask-demo': (el) => { S.maskOpen = S.maskOpen === el.dataset.id ? '' : el.dataset.id; render(); },
     'mask-open': (el) => { S.maskSel = (S.maskLog || []).find((x) => x.id === el.dataset.id) || null; render(); },
     'mask-close': () => { S.maskSel = null; render(); },
-    'gw-refresh': async () => { await loadGateway(); render(); },
-    'gw-clear': async () => {
-      if (!await confirmModal('清空调用记录', '只清空网关的最近调用列表，不会删除对话或命令历史。', '清空', false)) return;
-      try { await api('/gateway/clear', { method: 'POST', body: {} }); await loadGateway(); render(); toast('已清空', '', 'ok'); }
-      catch (e) { toast('清空失败', e.message, 'err'); }
-    },
-    'gw-key-toggle': () => { S.gwKeyShown = !S.gwKeyShown; render(); },
-    'gw-settings': () => navigate('settings'),
     'approval-ok': (el) => decideApproval(el.dataset.id, true),
     'approval-deny': (el) => decideApproval(el.dataset.id, false),
     'palette-item': (el) => runPaletteItem(Number(el.dataset.idx)),
@@ -3213,14 +3035,12 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
         if (S.chat.id && !S.chat.sessionLoaded) await loadChat();
       } else if (page === 'plugins') {
         if (!S.plugins) await loadPlugins();
-      } else if (page === 'gateway') {
-        await loadGateway();
       } else if (page === 'routing') {
-        if (!S.gateway) loadGateway().then(() => { if (S.page === 'routing') rtRefresh(); });
       } else if (page === 'masking') {
         if (!S.masking) await loadMasking();
       } else if (page === 'settings') {
         if (!S.settings) await loadSettings();
+        if (!S.masking) await loadMasking();
       }
     } catch (e) {
       toast('加载失败', e.message, 'err');
@@ -3268,7 +3088,6 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     history: viewHistory,
     chat: viewChat,
     insights: viewInsights,
-    gateway: viewGateway,
     plugins: viewPlugins,
     masking: viewMasking,
     settings: viewSettings,
@@ -3297,7 +3116,15 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
       if (ta) { autoGrow(ta); if (!S.chat.sending) setTimeout(() => ta.focus(), 20); }
       scrollChat();
     }
-    if (S.page === 'settings') loadSettings().then(() => { /* no-op */ });
+    if (S.page === 'settings') {
+      const q = $('#setQ');
+      if (q) q.oninput = () => {
+        const v = q.value.trim().toLowerCase();
+        $$('.set-page .pref, .set-page .setting-row, .set-page .field').forEach((row) => {
+          row.hidden = !!v && !row.textContent.toLowerCase().includes(v);
+        });
+      };
+    }
     if (S.page === 'overview') { seedLive(); paintLive(); }
     if (S.page === 'routing') mountRouting();
     if (S.page === 'insights') {
@@ -3420,7 +3247,6 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
         else if (kind === 'ai') saveAISettings(form);
         else if (kind === 'security') saveSecurity(form);
         else if (kind === 'masking') saveMasking(form);
-        else if (kind === 'account') handleAccountSubmit(form);
       } catch (err) { toast('提交失败', err.message, 'err'); }
     });
 
@@ -3511,6 +3337,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
 
   // ---------------------------------------------------------------- boot
   async function boot() {
+    try { S.setTab = localStorage.getItem('assh.setTab') || 'general'; } catch (_) {}
     bindGlobal();
     syncThemeButton();
     startLive();
@@ -3520,9 +3347,8 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     setActivity(savedActivity == null ? wide : savedActivity === '1');
     connectEvents();
     await refreshState(false);
-    // Prefetch chat sessions and gateway status quietly so pages are warm.
+    // Prefetch chat sessions quietly so pages are warm.
     loadSessions();
-    loadGateway();
     await route();
     if (!(S.state?.hosts || []).length && S.page === 'overview') {
       // First run: open the add-host sheet once, so the tool never feels empty.
