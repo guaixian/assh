@@ -65,6 +65,7 @@
     approvals: [],
     activity: [],
     activityOpen: false,
+    live: { series: Array.from({ length: 60 }, () => ({ e: 0, c: 0 })), events: 0, cmds: 0, total: 0, seeded: false, timer: 0, wagTimer: 0, lastWag: 0 },
     palette: { open: false, idx: 0, items: [] },
     evRuns: new Map(),
   };
@@ -194,6 +195,9 @@
 
   function pushActivity(kind, data) {
     if (!data) data = {};
+    S.live.events++;
+    if (kind === 'run_start') { S.live.cmds++; wagLogo(); }
+    if (kind === 'terminal') wagLogo();
     if (kind === 'run_output') {
       const ev = S.evRuns.get(data.runId);
       if (ev) { ev.stream = (ev.stream + (data.chunk || '')).slice(-4000); renderActivity(); }
@@ -249,6 +253,96 @@
   function setActivity(open) {
     S.activityOpen = open;
     $('#activity')?.classList.toggle('off', !open);
+  }
+
+  // ---------------------------------------------------------------- live telemetry
+  // The bird reacts like magpie's: it flaps when a command starts, not on a
+  // loop, so motion always means something happened.
+  function wagLogo() {
+    const logo = $('#brandLogo');
+    if (!logo) return;
+    const now = Date.now();
+    if (now - S.live.lastWag < 450) return;
+    S.live.lastWag = now;
+    logo.classList.remove('wag');
+    void logo.offsetWidth; // force a reflow so the keyframes restart
+    logo.classList.add('wag');
+    clearTimeout(S.live.wagTimer);
+    S.live.wagTimer = setTimeout(() => logo.classList.remove('wag'), 950);
+  }
+
+  // Seed the chart from the replayed activity so it is not empty on load.
+  function seedLive() {
+    if (S.live.seeded) return;
+    S.live.seeded = true;
+    const now = Date.now();
+    for (const ev of S.activity) {
+      const t = new Date(ev.at || 0).getTime();
+      if (!t) continue;
+      const age = (now - t) / 1000;
+      if (age < 0 || age > 60) continue;
+      const idx = clamp(59 - Math.floor(age), 0, 59);
+      S.live.series[idx].e++;
+      if (ev.kind === 'run_start') S.live.series[idx].c++;
+    }
+    S.live.total = S.live.series.reduce((n, s) => n + s.e, 0);
+  }
+
+  function sampleLive() {
+    const series = S.live.series;
+    series.push({ e: S.live.events, c: S.live.cmds });
+    S.live.total += S.live.events;
+    while (series.length > 60) series.shift();
+    S.live.events = 0;
+    S.live.cmds = 0;
+    paintLive();
+  }
+
+  function linePath(pts) {
+    if (!pts.length) return '';
+    let d = 'M' + pts[0][0].toFixed(1) + ',' + pts[0][1].toFixed(1);
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], mx = (a[0] + b[0]) / 2;
+      d += 'C' + mx.toFixed(1) + ',' + a[1].toFixed(1) + ' ' + mx.toFixed(1) + ',' + b[1].toFixed(1) + ' ' + b[0].toFixed(1) + ',' + b[1].toFixed(1);
+    }
+    return d;
+  }
+
+  function paintLive() {
+    const svg = $('#liveChart');
+    if (!svg) return;
+    const series = S.live.series;
+    const w = svg.clientWidth || 640;
+    const h = svg.clientHeight || 148;
+    const padT = 10, padB = 12, inner = h - padT - padB;
+    let peak = 1;
+    for (const s of series) peak = Math.max(peak, s.e, s.c);
+    const max = Math.max(3, peak * 1.25);
+    const pts = (key) => series.map((s, i) => [(i / 59) * w, padT + inner - (s[key] / max) * inner]);
+    const ev = pts('e'), cm = pts('c');
+    const base = (h - padB).toFixed(1);
+    $('#liveArea')?.setAttribute('d', linePath(ev) + 'L' + w.toFixed(1) + ',' + base + ' L0,' + base + ' Z');
+    $('#liveLine')?.setAttribute('d', linePath(ev));
+    $('#liveCmd')?.setAttribute('d', linePath(cm));
+    const last = ev[ev.length - 1] || [w, h - padB];
+    for (const id of ['liveHead', 'liveRing']) {
+      const c = document.getElementById(id);
+      if (c) { c.setAttribute('cx', last[0].toFixed(1)); c.setAttribute('cy', last[1].toFixed(1)); }
+    }
+    const sumE = series.reduce((n, s) => n + s.e, 0);
+    const sumC = series.reduce((n, s) => n + s.c, 0);
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    set('liveRate', String(sumE));
+    set('liveRateBig', String(sumE));
+    set('liveCmds', String(sumC));
+    set('liveTotal', String(S.live.total));
+    const active = series.slice(-3).some((s) => s.e > 0);
+    $$('.flow-node, .flow-link').forEach((el) => el.classList.toggle('hot', active));
+  }
+
+  function startLive() {
+    if (S.live.timer) return;
+    S.live.timer = setInterval(sampleLive, 1000);
   }
 
   // ---------------------------------------------------------------- theme
@@ -456,6 +550,49 @@
   }
 
   // ---------------------------------------------------------------- overview
+  function liveSection() {
+    return `<div class="section">
+      <div class="section-head"><h2>实时活动</h2><span class="sub">SSE 事件流 · 最近 60 秒</span><span class="spacer"></span><span class="status-line online"><span class="dot"></span>实时</span></div>
+      <div class="card live-card">
+        <div class="live-chart-head">
+          <div class="live-kpi"><b id="liveRateBig">0</b><span>事件/分</span></div>
+          <div class="live-kpi"><b id="liveCmds">0</b><span>命令/分</span></div>
+          <div class="live-kpi"><b id="liveTotal">0</b><span>近期事件</span></div>
+          <div class="live-legend"><i class="lg-events"></i>活动<i class="lg-cmds"></i>命令</div>
+        </div>
+        <svg id="liveChart" class="live-chart" height="148" role="img" aria-label="实时活动折线图">
+          <defs>
+            <linearGradient id="liveGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" style="stop-color:var(--accent);stop-opacity:.28"/>
+              <stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/>
+            </linearGradient>
+          </defs>
+          <g class="live-grid">
+            <line x1="0" y1="10" x2="100%" y2="10"/>
+            <line x1="0" y1="49" x2="100%" y2="49"/>
+            <line x1="0" y1="88" x2="100%" y2="88"/>
+            <line x1="0" y1="127" x2="100%" y2="127"/>
+          </g>
+          <path id="liveArea" class="live-area" d=""/>
+          <path id="liveCmd" class="live-line cmds" d=""/>
+          <path id="liveLine" class="live-line" d=""/>
+          <circle id="liveRing" class="live-head-ring" cx="0" cy="0" r="3.2"/>
+          <circle id="liveHead" class="live-head" cx="0" cy="0" r="3.2"/>
+        </svg>
+        <div class="live-axis"><span>60 秒前</span><span>30 秒</span><span>现在</span></div>
+        <div class="flow-strip" aria-hidden="true">
+          <div class="flow-node"><span class="fn-ic">◈</span>本机</div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node"><span class="fn-ic">◍</span>脱敏</div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node"><span class="fn-ic">⌁</span>SSH</div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node"><span class="fn-ic">▤</span>服务器</div>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function viewOverview() {
     const st = S.state || {};
     const hosts = st.hosts || [];
@@ -475,6 +612,8 @@
         ${statCard('今日命令', stats.runsToday ?? 0, stats.failedToday ? `失败 ${stats.failedToday} 条` : '暂无失败', '≡', '', failRate > 30 ? 'red' : '')}
         ${statCard('待审批', stats.pending ?? approvals.length, (stats.pending || approvals.length) ? '有操作等待你确认' : '队列为空', '!', (stats.pending || approvals.length) ? 'amber' : 'green', 0)}
       </div>
+
+      ${liveSection()}
 
       ${approvals.length ? `<div class="section">
         <div class="section-head"><h2>等待审批</h2><span class="sub">破坏性操作先停在这里</span></div>
@@ -668,7 +807,14 @@
     document.body.appendChild(root);
     loadDrawer();
   }
-  function drawerLoading() { return '<div class="empty" style="padding:30px"><div class="spinner"></div><p>加载中…</p></div>'; }
+  function drawerLoading() {
+    return `<div class="drawer-skeleton" aria-hidden="true">
+      <div class="skeleton" style="height:12px;width:38%;margin-bottom:13px"></div>
+      <div class="skeleton" style="height:54px;margin-bottom:9px"></div>
+      <div class="skeleton" style="height:54px;margin-bottom:9px"></div>
+      <div class="skeleton" style="height:54px;width:74%"></div>
+    </div>`;
+  }
   function closeDrawer() {
     $('#drawerRoot')?.remove();
     S.drawer = null;
@@ -1838,6 +1984,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     }
     routing = false;
     render();
+    if (page !== prevPage) wagLogo();
     if (page === 'terminal' && arg && !term) setTimeout(() => mountTerminal(arg), 30);
   }
 
@@ -1891,6 +2038,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
       scrollChat();
     }
     if (S.page === 'settings') loadSettings().then(() => { /* no-op */ });
+    if (S.page === 'overview') { seedLive(); paintLive(); }
     if (S.page === 'insights') {
       // Fresh cards animate in via CSS; nothing else to do.
     }
@@ -2073,6 +2221,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     });
 
     $('#themeBtn')?.addEventListener('click', () => { window.asshTheme?.toggle(); syncThemeButton(); });
+    $('#brandLogo')?.addEventListener('mouseenter', wagLogo);
     $('#nav')?.addEventListener('click', (e) => {
       const b = e.target.closest('.nav-item[data-page]');
       if (!b) return;
@@ -2095,6 +2244,8 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
   async function boot() {
     bindGlobal();
     syncThemeButton();
+    startLive();
+    setTimeout(() => wagLogo(), 650);
     const savedActivity = localStorage.getItem('assh.activity');
     const wide = window.innerWidth > 1240;
     setActivity(savedActivity == null ? wide : savedActivity === '1');

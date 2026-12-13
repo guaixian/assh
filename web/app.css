@@ -107,7 +107,41 @@ a:hover { text-decoration: underline; }
   padding: 16px 12px 12px; z-index: 20;
 }
 .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px 18px; user-select: none; }
-.brand .logo { color: var(--accent); display: grid; place-items: center; }
+.brand .logo { color: var(--accent); display: grid; place-items: center; cursor: default; }
+.brand .logo svg { display: block; overflow: visible; }
+/* the magpie flaps, flicks its tail and bobs on open, on hover and whenever
+   a command starts. It moves in pieces cut from the logo and is drawn whole
+   at rest, so the cuts never show. */
+.logo .parts, .logo.wag .whole { display: none; }
+.logo.wag .parts { display: inline; }
+.logo .tail { transform-box: view-box; transform-origin: 14px 22px; }
+.logo .wing { transform-box: view-box; transform-origin: 30px 19.8px; }
+.logo .bird { transform-box: view-box; transform-origin: 26px 38px; }
+.logo.wag .tail { animation: tail-flick .9s cubic-bezier(.3, 0, .3, 1); }
+.logo.wag .wing { animation: wing-flap .9s cubic-bezier(.3, 0, .3, 1); }
+.logo.wag .bird { animation: bird-bob .9s cubic-bezier(.3, 0, .3, 1); }
+@keyframes wing-flap {
+  0%, 100% { transform: none; }
+  12% { transform: rotate(10deg); }
+  26% { transform: rotate(-3deg); }
+  40% { transform: rotate(8deg); }
+  56% { transform: rotate(-2deg); }
+  72% { transform: rotate(3deg); }
+}
+@keyframes tail-flick {
+  0%, 100% { transform: none; }
+  18% { transform: rotate(16deg); }
+  36% { transform: rotate(-7deg); }
+  54% { transform: rotate(9deg); }
+  72% { transform: rotate(-3deg); }
+  86% { transform: rotate(2deg); }
+}
+@keyframes bird-bob {
+  0%, 100% { transform: none; }
+  18% { transform: rotate(-4deg); }
+  40% { transform: rotate(2deg); }
+  62% { transform: rotate(-1deg); }
+}
 .brand-name { font-weight: 650; letter-spacing: -.02em; font-size: 16px; }
 .brand-tag { margin-left: auto; font-size: 9px; font-weight: 700; letter-spacing: .09em; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
 .nav { display: flex; flex-direction: column; gap: 1px; flex: 1; overflow: auto; }
@@ -287,6 +321,45 @@ a:hover { text-decoration: underline; }
 .mini-spark { display: flex; align-items: flex-end; gap: 2px; height: 14px; }
 .mini-spark i { width: 3px; border-radius: 1px; background: color-mix(in oklab, var(--accent) 45%, transparent); animation: spark 1.1s ease-in-out infinite alternate; }
 @keyframes spark { from { transform: scaleY(.5); } to { transform: scaleY(1); } }
+
+/* live telemetry: a scrolling line chart fed by the SSE stream, plus the
+   path a command travels before it reaches a server. */
+.live-card { padding: 14px 16px 11px; overflow: hidden; }
+.live-chart-head { display: flex; align-items: flex-end; gap: 20px; margin: 2px 0 7px; flex-wrap: wrap; }
+.live-kpi { display: flex; align-items: baseline; gap: 5px; }
+.live-kpi b { font-size: 21px; font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; line-height: 1; }
+.live-kpi span { font-size: 10.5px; color: var(--muted); }
+.live-legend { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); margin-left: auto; }
+.live-legend i { width: 14px; height: 2px; border-radius: 2px; display: inline-block; margin-left: 9px; }
+.live-legend i.lg-events { background: var(--accent); }
+.live-legend i.lg-cmds { background: var(--cyan); }
+.live-chart { display: block; width: 100%; height: 148px; overflow: visible; }
+.live-grid line { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 2 5; }
+.live-area { fill: url(#liveGrad); opacity: .55; }
+.live-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.live-line.cmds { stroke: var(--cyan); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .9; }
+.live-head { fill: var(--accent); filter: drop-shadow(0 0 5px color-mix(in oklab, var(--accent) 65%, transparent)); }
+.live-head-ring { fill: none; stroke: var(--accent); opacity: .35; transform-box: fill-box; transform-origin: center; animation: live-ring 1.8s ease-out infinite; }
+@keyframes live-ring { 0% { transform: scale(.55); opacity: .55; } 80%, 100% { transform: scale(2.3); opacity: 0; } }
+.live-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--faint); margin-top: -1px; font-variant-numeric: tabular-nums; }
+.flow-strip { display: flex; align-items: center; gap: 0; margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--line-2); }
+.flow-node {
+  display: flex; align-items: center; gap: 6px; flex: none;
+  font-size: 11px; color: var(--muted); padding: 5px 10px;
+  border: 1px solid var(--line); border-radius: 20px; background: var(--card-2);
+  transition: color .16s, background .16s, border-color .16s, transform .16s;
+}
+.flow-node .fn-ic { width: 15px; text-align: center; color: var(--faint); transition: color .16s; }
+.flow-node.hot { color: var(--fg); background: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 42%, var(--line)); transform: translateY(-1px); }
+.flow-node.hot .fn-ic { color: var(--accent); }
+.flow-link { position: relative; flex: 1; min-width: 16px; height: 2px; margin: 0 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.flow-link i { position: absolute; inset: 0; opacity: 0; background: linear-gradient(90deg, transparent, var(--accent), transparent); }
+.flow-link.hot i { opacity: .95; animation: flow-run 1.1s linear infinite; }
+@keyframes flow-run { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+.skeleton { background: linear-gradient(90deg, var(--pill) 25%, var(--pill-hover) 37%, var(--pill) 63%); background-size: 400% 100%; animation: skeleton-shift 1.4s ease infinite; border-radius: 7px; }
+@keyframes skeleton-shift { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.drawer-skeleton { padding: 8px 2px; }
 
 /* quick command */
 .quick { display: flex; align-items: center; gap: 10px; padding: 12px 14px; }
@@ -555,6 +628,11 @@ a:hover { text-decoration: underline; }
   .topbar { padding: 0 14px; height: 62px; flex-basis: 62px; }
   .page { padding: 16px 14px 46px; }
   .kbd-btn { display: none; }
+  .live-chart-head { gap: 12px; }
+  .live-legend { display: none; }
+  .live-chart { height: 120px; }
+  .flow-node { padding: 4px 8px; font-size: 10px; }
+  .flow-node .fn-ic { display: none; }
   .stats { grid-template-columns: 1fr 1fr; gap: 9px; }
   .stat .value { font-size: 22px; }
   .chat-shell { grid-template-columns: 1fr; height: calc(100vh - 132px); }

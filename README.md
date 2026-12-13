@@ -28,6 +28,7 @@
 - **AI 可调用的接口**：`assh` CLI 与 stdio MCP server，让 Claude Desktop、Codex、Cursor 等 Agent 直接把这台机器当作运维工具。
 - **Magpie 式脱敏**：密码、私钥、令牌、邮箱、手机号、自定义项目代号在发往 AI 前被替换为确定性占位符；模型输出里的占位符显示前再恢复。真实值不出本机。
 - **插件生态**：本地子进程 + `plugin.json` + newline-delimited JSON-RPC；插件工具自动出现在 AI 与 MCP 的工具列表里。
+- **Magpie 式动效**：喜鹊在启动、悬停与命令开始时振翅摆尾；页面与卡片分层入场；总览提供由 SSE 驱动的实时活动折线图，以及“本机 → 脱敏 → SSH → 服务器”的命令流转线。所有动效都遵循 `prefers-reduced-motion`。
 - **可审计**：每次执行、审批、文件操作、设置变更都写入审计日志；数据可导出（不含凭据）。
 
 ## 快速开始
