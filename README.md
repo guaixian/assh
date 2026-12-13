@@ -26,6 +26,8 @@
 - **文件、进程、服务、容器**：SFTP 浏览/上传/下载/删除/建目录；`ps`、`systemctl`、`docker` 一屏查看。
 - **AI 对话运维**：OpenAI 兼容或 Anthropic Messages；模型可以列服务器、采集信息、执行命令、读写文件、操作服务；破坏性操作停下来等人批准。
 - **AI 可调用的接口**：`assh` CLI 与 stdio MCP server，让 Claude Desktop、Codex、Cursor 等 Agent 直接把这台机器当作运维工具。
+- **本地网关**：OpenAI 兼容的 `/v1/models` 与 `/v1/chat/completions`，任意客户端都能连；请求先在本机脱敏，再发往你配置的提供商，调用记录实时可见。
+- **实时路由**：网页、CLI、AI、MCP 与终端的每一次交互都实时落到对应服务器，显示执行中、终端、待审批、采集与在线状态。
 - **Magpie 式脱敏**：密码、私钥、令牌、邮箱、手机号、自定义项目代号在发往 AI 前被替换为确定性占位符；模型输出里的占位符显示前再恢复。真实值不出本机。
 - **插件生态**：本地子进程 + `plugin.json` + newline-delimited JSON-RPC；插件工具自动出现在 AI 与 MCP 的工具列表里。
 - **Magpie 式动效**：喜鹊在启动、悬停与命令开始时振翅摆尾；页面与卡片分层入场；总览提供由 SSE 驱动的实时活动折线图，以及“本机 → 脱敏 → SSH → 服务器”的命令流转线。所有动效都遵循 `prefers-reduced-motion`。
@@ -107,6 +109,21 @@ MCP（stdio）：
 可用工具：`list_hosts`、`probe_host`、`run_command`、`read_file`、`list_dir`、`service_action`、`get_history`，以及所有已启用插件暴露的工具（命名 `plugin__<plugin-id>__<tool>`）。
 
 MCP 调用默认**不自动批准**：遇到 `caution` / `destructive` 命令会返回 `approval required` 与审批 id，让人在网页里批准。Agent 不应重试。需要无人值守时可显式 `assh mcp --yes`（风险自负）。
+
+## 本地网关与实时路由
+
+assh 的网页内置一个 OpenAI 兼容网关，把设置里配置的模型开放给任意客户端：
+
+```bash
+curl http://127.0.0.1:3470/v1/chat/completions \
+  -H "Authorization: Bearer $ASSH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4.1","messages":[{"role":"user","content":"检查磁盘"}]}'
+```
+
+Base URL、API Key、模型与调用记录都在网页 **网关** 页。请求在离开本机前经过同一套确定性脱敏；模型回复里的占位符在返回前恢复。`GET /v1/models` 返回当前配置的模型，`stream: true` 会返回 SSE 分块。
+
+网页 **路由** 页把网页、CLI、AI、MCP 与终端的每一次交互实时落到对应服务器：在线/离线、执行中、活跃终端、待审批、信息采集，以及每台主机最近 60 秒的事件火花线。它不轮询——全部由 `/api/events` 的 SSE 驱动。
 
 ## 脱敏：真实凭据不上传
 

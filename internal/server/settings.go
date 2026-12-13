@@ -12,6 +12,7 @@ func (s *Server) getMasking(w http.ResponseWriter, r *http.Request) {
 		"options":   s.Redact.Options(),
 		"masked":    s.Redact.Count(),
 		"enabled":   s.DB.Setting("mask.enabled") != "false",
+		"recent":    s.maskEvents(),
 		"rulesHelp": "占位符在本地加密保存，恢复只发生在这台机器上。",
 	})
 }
@@ -57,14 +58,14 @@ func boolStr(b bool) string {
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"readOnlyAll":   s.readOnlyAll(),
-		"maskEnabled":   s.DB.Setting("mask.enabled") != "false",
-		"version":       s.Version,
-		"dataDir":       s.dataDir(),
-		"authRequired":  !s.NoAuth,
-		"maskedCount":   s.Redact.Count(),
-		"baseUrl":       s.baseURLHint(),
-		"hasToken":      s.Token != "",
+		"readOnlyAll":  s.readOnlyAll(),
+		"maskEnabled":  s.DB.Setting("mask.enabled") != "false",
+		"version":      s.Version,
+		"dataDir":      s.dataDir(),
+		"authRequired": !s.NoAuth,
+		"maskedCount":  s.Redact.Count(),
+		"baseUrl":      s.baseURLHint(),
+		"hasToken":     s.Token != "",
 	})
 }
 

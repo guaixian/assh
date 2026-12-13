@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/guaixian/assh/internal/ai"
+	"github.com/guaixian/assh/internal/redact"
 	"github.com/guaixian/assh/internal/store"
 	"github.com/guaixian/assh/internal/util"
 )
@@ -36,6 +37,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 				if v, ok := m["id"].(string); ok {
 					sid = v
 				}
+			}
+		}
+		if kind == "masked" {
+			if m, ok := data.(map[string]any); ok {
+				count, _ := m["count"].(int)
+				hits, _ := m["hits"].([]redact.Hit)
+				s.recordMask("对话运维", "", count, hits)
 			}
 		}
 		s.Hub.Publish(name, data)

@@ -33,18 +33,21 @@ type Server struct {
 	Gate       *Gate
 	PendingWeb *pendingWeb
 
-	Token    string
-	NoAuth   bool
-	Version  string
-	Started  time.Time
-	DataDir  string
-	BaseURL  string
-	WebFS    fs.FS
-	Web      http.Handler
-	Logf     func(string, ...any)
+	Token     string
+	NoAuth    bool
+	Version   string
+	Started   time.Time
+	DataDir   string
+	BaseURL   string
+	WebFS     fs.FS
+	Web       http.Handler
+	Logf      func(string, ...any)
 	termMu    sync.Mutex
 	terminals map[string]*termSession
-	router   http.Handler
+	gwMu      sync.Mutex
+	gwCalls   []gwCall
+	maskLog   []maskEvent
+	router    http.Handler
 }
 
 type Deps struct {
@@ -145,6 +148,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/masking", g(s.getMasking))
 	mux.HandleFunc("PUT /api/masking", g(s.saveMasking))
 	mux.HandleFunc("POST /api/masking/preview", g(s.previewMasking))
+	mux.HandleFunc("GET /api/gateway", g(s.gatewayStatus))
+	mux.HandleFunc("POST /api/gateway/clear", g(s.gatewayClear))
+	mux.HandleFunc("GET /v1/models", s.gatewayModels)
+	mux.HandleFunc("POST /v1/chat/completions", s.gatewayChat)
 	mux.HandleFunc("GET /api/settings", g(s.getSettings))
 	mux.HandleFunc("PUT /api/settings", g(s.saveSettings))
 	mux.HandleFunc("GET /api/snippets", g(s.listSnippets))
@@ -264,18 +271,18 @@ func (s *Server) hostByPath(r *http.Request) (store.Host, error) {
 }
 
 type stateResp struct {
-	Hosts      []store.HostView `json:"hosts"`
-	Stats      store.Stats      `json:"stats"`
-	RecentRuns []store.Run      `json:"recentRuns"`
-	Approvals  []store.Approval `json:"approvals"`
-	Snippets   []store.Snippet  `json:"snippets"`
-	Server     store.ServerInfo `json:"server"`
-	AIConfigured bool           `json:"aiConfigured"`
-	AI         ai.SettingsView  `json:"ai"`
-	Masking    redact.Options   `json:"masking"`
-	MaskedCount int             `json:"maskedCount"`
-	ReadOnlyAll bool            `json:"readOnlyAll"`
-	Activity   []Event          `json:"activity"`
+	Hosts        []store.HostView `json:"hosts"`
+	Stats        store.Stats      `json:"stats"`
+	RecentRuns   []store.Run      `json:"recentRuns"`
+	Approvals    []store.Approval `json:"approvals"`
+	Snippets     []store.Snippet  `json:"snippets"`
+	Server       store.ServerInfo `json:"server"`
+	AIConfigured bool             `json:"aiConfigured"`
+	AI           ai.SettingsView  `json:"ai"`
+	Masking      redact.Options   `json:"masking"`
+	MaskedCount  int              `json:"maskedCount"`
+	ReadOnlyAll  bool             `json:"readOnlyAll"`
+	Activity     []Event          `json:"activity"`
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {

@@ -44,6 +44,10 @@ type SettingsView struct {
 	SystemPrompt string  `json:"systemPrompt"`
 }
 
+// Provider exposes the configured provider to the local gateway. It never
+// leaves the server package: callers get a client, not the stored key.
+func (e *Engine) Provider() (Provider, error) { return e.provider() }
+
 func (e *Engine) Settings() SettingsView {
 	get := func(k, def string) string {
 		if v := e.db.Setting(k); v != "" {

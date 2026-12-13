@@ -60,11 +60,18 @@
     chat: { sessions: [], id: '', msgs: [], selectedHosts: [], sending: false, streaming: null, masked: 0, sessionLoaded: false },
     probes: {},
     plugins: null,
+    pluginQuery: '',
     masking: null,
+    maskLog: [],
+    maskSel: null,
+    maskOpen: '',
+    gateway: null,
+    gwKeyShown: false,
     settings: null,
     approvals: [],
     activity: [],
     activityOpen: false,
+    hostLive: {},
     live: { series: Array.from({ length: 60 }, () => ({ e: 0, c: 0 })), events: 0, cmds: 0, total: 0, seeded: false, timer: 0, wagTimer: 0, lastWag: 0 },
     palette: { open: false, idx: 0, items: [] },
     evRuns: new Map(),
@@ -75,10 +82,12 @@
   const PAGES = {
     overview: { title: '总览', sub: '所有服务器，一处掌握' },
     hosts: { title: '服务器', sub: '连接、诊断与日常维护' },
+    routing: { title: '路由', sub: '所有服务器的实时交互状态' },
     terminal: { title: '终端', sub: '真实 SSH 会话，输入即达' },
     history: { title: '命令历史', sub: '每一次执行的命令与输出' },
     chat: { title: '对话运维', sub: '用自然语言管理多台服务器' },
     insights: { title: '洞察', sub: '负载、内存、磁盘与运行状态' },
+    gateway: { title: '网关', sub: '把本地模型能力开放给任意客户端' },
     plugins: { title: '插件', sub: '把团队自己的运维能力接进来' },
     masking: { title: '脱敏', sub: '真实凭据永不离开这台机器' },
     settings: { title: '设置', sub: 'AI、安全与本地数据' },
@@ -193,9 +202,44 @@
     return { id: 'ev' + Math.random().toString(36).slice(2), kind, ic: meta.ic, tone: meta.kind, title, sub, cmd, host, at: new Date().toISOString(), stream: '', runId: data.runId || data.id || '', status: data.status || '' };
   }
 
+  function noteLive(kind, data) {
+    const name = data.hostName || data.host || '';
+    if (!name) return;
+    const x = S.hostLive[name] || (S.hostLive[name] = { running: 0, last: 0, cmd: '', state: 'idle', events: 0, source: '', lastStatus: '' });
+    x.last = Date.now();
+    x.events++;
+    if (kind === 'run_start') {
+      x.running++;
+      x.cmd = data.command || '';
+      x.state = 'run';
+      x.source = data.via || data.source || 'web';
+    } else if (kind === 'run_end') {
+      x.running = Math.max(0, x.running - 1);
+      x.state = x.running ? 'run' : 'idle';
+      x.lastStatus = data.status || '';
+      x.cmd = '';
+    } else if (kind === 'terminal') {
+      x.state = data.state === 'open' ? 'terminal' : 'idle';
+      if (data.state === 'open') x.source = 'terminal';
+    } else if (kind === 'host_probe') {
+      x.state = 'probe';
+      x.source = 'probe';
+    } else if (kind === 'approval') {
+      x.state = 'approval';
+      x.source = data.actor || 'ai';
+    }
+  }
+  function rebuildHostLive() {
+    S.hostLive = {};
+    for (const ev of S.activity.slice().reverse()) {
+      noteLive(ev.kind, { host: ev.host, hostName: ev.host, command: ev.cmd, status: ev.status, via: ev.kind === 'run_start' ? 'web' : '' });
+    }
+  }
+
   function pushActivity(kind, data) {
     if (!data) data = {};
     S.live.events++;
+    noteLive(kind, data);
     if (kind === 'run_start') { S.live.cmds++; wagLogo(); }
     if (kind === 'terminal') wagLogo();
     if (kind === 'run_output') {
@@ -213,6 +257,7 @@
         S.activity.unshift(activityEvent('run_end', data));
       }
       renderActivity();
+      if (S.page === 'routing') routeSoon();
       return;
     }
     const ev = activityEvent(kind, data);
@@ -221,6 +266,7 @@
     else S.activity.unshift(ev);
     if (S.activity.length > 120) S.activity.length = 120;
     renderActivity();
+    if (S.page === 'routing') routeSoon();
   }
 
   function renderActivity() {
@@ -252,7 +298,10 @@
 
   function setActivity(open) {
     S.activityOpen = open;
-    $('#activity')?.classList.toggle('off', !open);
+    const el = $('#activity');
+    if (!el) return;
+    el.classList.toggle('on', open);
+    el.classList.toggle('off', !open);
   }
 
   // ---------------------------------------------------------------- live telemetry
@@ -367,6 +416,7 @@
       if (activityCount) activityCount.textContent = String(S.activity.length);
       if (!S.activity.length && st.activity?.length) {
         S.activity = st.activity.slice().reverse().map((ev) => activityEvent(ev.type, ev.data || {}));
+        rebuildHostLive();
       }
       renderActivity();
       if (S.page === 'overview' || S.page === 'hosts' || S.page === 'insights') {
@@ -382,6 +432,7 @@
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
   }
   const refreshSoon = debounce(() => refreshState(true), 350);
+  const routeSoon = debounce(() => { if (S.page === 'routing') render(); }, 240);
 
   // ---------------------------------------------------------------- SSE
   function connectEvents() {
@@ -476,6 +527,18 @@
     on('settings_changed', (d) => {
       if (d.section === 'masking') loadMasking().then(() => { if (S.page === 'masking') render(); });
       if (d.section === 'plugins') loadPlugins().then(() => { if (S.page === 'plugins') render(); });
+      if (d.section === 'ai') loadGateway().then(() => { if (S.page === 'gateway') render(); });
+    });
+    on('mask_recorded', (d) => {
+      if (!d || !d.id) return;
+      S.maskLog.unshift(d);
+      if (S.maskLog.length > 120) S.maskLog.length = 120;
+      if (S.page === 'masking') render();
+    });
+    on('gateway_call', (d) => {
+      if (!S.gateway) S.gateway = { calls: [] };
+      S.gateway.calls = [d, ...(S.gateway.calls || [])].slice(0, 40);
+      if (S.page === 'gateway') render();
     });
     window.__asshES = es;
   }
@@ -534,27 +597,70 @@
       ? '<span class="status-line online"><span class="dot"></span>在线</span>'
       : '<span class="status-line offline"><span class="dot"></span>离线</span>';
   }
-  function statCard(label, value, meta, glyph, tone, bar) {
-    return `<div class="card stat ${tone || ''}"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="meta">${esc(meta || '')}</div><div class="glyph">${glyph || ''}</div>${bar != null ? `<div class="bar" style="width:${clamp(bar, 0, 100)}%"></div>` : ''}</div>`;
+  const ICONS = {
+    server: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/><path d="M6 6.5h.01M6 13.5h.01"/></g>',
+    terminal: '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4-4 4M10 14h6"/></g>',
+    history: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M10 6.5V10l2.5 1.5"/></g>',
+    chart: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5v-7M8 15.5v-11M12 15.5v-5M16 15.5V6.5"/></g>',
+    shield: '<path d="M8 1.8 13 3.6v4.1c0 3-2.1 5.4-5 6.5-2.9-1.1-5-3.5-5-6.5V3.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
+    plug: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z"/></g>',
+    gateway: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/><path d="M6 6.5h.01M6 13.5h.01"/></g>',
+    file: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.5h6l4 4v11H5z"/><path d="M11 2.5v4h4"/></g>',
+    process: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></g>',
+    service: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2 16 6.5v7L10 16.8 4 13.5v-7z"/><path d="M4 6.5 10 10l6-3.5M10 10v6.8"/></g>',
+    container: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7 10 3.5 16.5 7v6L10 16.5 3.5 13z"/><path d="M3.5 7 10 10.5 16.5 7M10 10.5v6"/></g>',
+    ai: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5l1.6 4.4 4.4 1.6-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6z"/></g>',
+  };
+  function ic(name, size = 16) {
+    return `<svg viewBox="0 0 20 20" width="${size}" height="${size}" aria-hidden="true">${ICONS[name] || ICONS.server}</svg>`;
   }
   function emptyState(icon, title, body, action = '') {
-    return `<div class="empty"><div class="icon">${icon}</div><h3>${esc(title)}</h3><p>${esc(body)}</p>${action}</div>`;
+    return `<div class="empty-state"><div class="es-ic">${icon}</div><b>${esc(title)}</b><p>${esc(body)}</p>${action ? `<div class="text">${action}</div>` : ''}</div>`;
   }
   function approveRow(a) {
-    return `<div class="badge-approval">
+    return `<div class="row approval-row">
       <span class="risk ${esc(a.risk)}">${a.risk === 'destructive' ? '破坏性' : '需确认'}</span>
-      <div class="ba-main"><div class="ba-cmd">${esc(a.command)}</div><div class="tiny faint">${esc(a.hostName || '')} · ${esc(a.reason || '')}</div></div>
-      <button class="btn sm" data-act="approval-deny" data-id="${a.id}">拒绝</button>
-      <button class="btn sm primary" data-act="approval-ok" data-id="${a.id}">批准</button>
+      <div class="who"><div class="name mono">${esc(a.command)}</div><div class="sub">${esc(a.hostName || '')} · ${esc(a.reason || '')}</div></div>
+      <button class="text" data-act="approval-deny" data-id="${a.id}">拒绝</button>
+      <button class="text primary" data-act="approval-ok" data-id="${a.id}">批准</button>
+    </div>`;
+  }
+  function statRow(label, value, meta, tone) {
+    return `<div class="row stat ${tone || ''}"><span class="ic">${ic(tone === 'amber' ? 'shield' : tone === 'green' ? 'server' : 'chart', 18)}</span><div class="who"><div class="name">${esc(label)}</div><div class="sub">${esc(meta || '')}</div></div><div class="num"><b>${esc(value)}</b></div></div>`;
+  }
+  function hostRow(h) {
+    return `<div class="row click host-row" data-act="host-detail" data-id="${h.id}">
+      <span class="ic">${ic('server', 18)}</span>
+      <div class="who">
+        <div class="name">${esc(h.name)}${h.readOnly ? ' <span class="pm-chip soft">只读</span>' : ''}</div>
+        <div class="sub mono">${esc(h.username)}@${esc(h.addr)}:${h.port}${h.lastLatencyMs ? ' · ' + h.lastLatencyMs + 'ms' : ''}</div>
+        ${(h.tags || []).length ? `<div class="chips">${(h.tags || []).map((t) => `<span class="pm-chip">${esc(t)}</span>`).join('')}</div>` : ''}
+      </div>
+      ${h.group ? `<span class="pm-chip soft">${esc(h.group)}</span>` : ''}
+      ${statusLine(h)}
+      <div class="row-actions">
+        <button class="text" data-act="host-terminal" data-id="${h.id}">终端</button>
+        <button class="text" data-act="host-check" data-id="${h.id}">检查</button>
+        <button class="text" data-act="host-edit" data-id="${h.id}">编辑</button>
+      </div>
+    </div>`;
+  }
+  function runRow(r) {
+    return `<div class="row click" data-act="open-run" data-id="${r.id}">
+      <span class="ic">${ic('terminal', 17)}</span>
+      <div class="who"><div class="name mono">${esc(r.command)}</div><div class="sub">${esc(r.hostName)} · ${esc(r.via)} · ${clock(r.startedAt)}</div></div>
+      ${riskBadge(r.risk)}
+      ${runStatus(r.status, r.exitCode)}
+      <span class="note">${dur(r.durationMs)}</span>
     </div>`;
   }
 
   // ---------------------------------------------------------------- overview
   function liveSection() {
     return `<div class="section">
-      <div class="section-head"><h2>实时活动</h2><span class="sub">SSE 事件流 · 最近 60 秒</span><span class="spacer"></span><span class="status-line online"><span class="dot"></span>实时</span></div>
-      <div class="card live-card">
-        <div class="live-chart-head">
+      <div class="row-head"><span class="label">实时活动</span><span class="spacer"></span><span class="note">SSE 事件流 · 最近 60 秒</span><span class="status-line online"><span class="dot"></span>实时</span></div>
+      <div class="list live-card">
+        <div class="live-head">
           <div class="live-kpi"><b id="liveRateBig">0</b><span>事件/分</span></div>
           <div class="live-kpi"><b id="liveCmds">0</b><span>命令/分</span></div>
           <div class="live-kpi"><b id="liveTotal">0</b><span>近期事件</span></div>
@@ -577,7 +683,7 @@
           <path id="liveCmd" class="live-line cmds" d=""/>
           <path id="liveLine" class="live-line" d=""/>
           <circle id="liveRing" class="live-head-ring" cx="0" cy="0" r="3.2"/>
-          <circle id="liveHead" class="live-head" cx="0" cy="0" r="3.2"/>
+          <circle id="liveHead" class="live-head-dot" cx="0" cy="0" r="3.2"/>
         </svg>
         <div class="live-axis"><span>60 秒前</span><span>30 秒</span><span>现在</span></div>
         <div class="flow-strip" aria-hidden="true">
@@ -606,91 +712,60 @@
     const failRate = stats.runsToday ? Math.round((stats.failedToday / stats.runsToday) * 100) : 0;
 
     return `<div class="page-enter">
-      <div class="stats stagger">
-        ${statCard('服务器', stats.hosts ?? 0, `${online} 台在线`, '▤', '', hostCov)}
-        ${statCard('在线率', hostCov + '%', hostCov >= 80 ? '连接健康' : '有主机离线', '◉', hostCov >= 80 ? 'green' : 'amber', hostCov)}
-        ${statCard('今日命令', stats.runsToday ?? 0, stats.failedToday ? `失败 ${stats.failedToday} 条` : '暂无失败', '≡', '', failRate > 30 ? 'red' : '')}
-        ${statCard('待审批', stats.pending ?? approvals.length, (stats.pending || approvals.length) ? '有操作等待你确认' : '队列为空', '!', (stats.pending || approvals.length) ? 'amber' : 'green', 0)}
+      <div class="section">
+        <div class="row-head"><span class="label">状态</span><span class="spacer"></span><span class="note">${stats.hosts ? online + ' / ' + stats.hosts + ' 在线' : '还没有服务器'}</span></div>
+        <div class="list">
+          ${statRow('服务器', String(stats.hosts ?? 0), `${online} 台在线 · ${hostCov}% 覆盖`, '')}
+          ${statRow('在线率', hostCov + '%', hostCov >= 80 ? '连接健康' : '有主机离线', hostCov >= 80 ? 'green' : 'amber')}
+          ${statRow('今日命令', String(stats.runsToday ?? 0), stats.failedToday ? `失败 ${stats.failedToday} 条` : '暂无失败', failRate > 30 ? 'amber' : '')}
+          ${statRow('待审批', String(stats.pending ?? approvals.length), (stats.pending || approvals.length) ? '有操作等待你确认' : '队列为空', (stats.pending || approvals.length) ? 'amber' : 'green')}
+        </div>
       </div>
 
       ${liveSection()}
 
       ${approvals.length ? `<div class="section">
-        <div class="section-head"><h2>等待审批</h2><span class="sub">破坏性操作先停在这里</span></div>
-        <div class="stagger" style="display:flex;flex-direction:column;gap:8px">${approvals.map((a, i) => `<div style="--i:${i}">${approveRow(a)}</div>`).join('')}</div>
+        <div class="row-head"><span class="label">等待审批</span><span class="spacer"></span><span class="note">破坏性操作先停在这里</span></div>
+        <div class="list">${approvals.map(approveRow).join('')}</div>
       </div>` : ''}
 
       <div class="section">
-        <div class="section-head"><h2>快捷执行</h2><span class="sub">只读诊断直接运行，写操作会请求审批</span><span class="spacer"></span>
-          <button class="btn sm ghost" data-act="chat-new">✳ 交给 AI</button>
+        <div class="row-head"><span class="label">快捷执行</span><span class="spacer"></span><span class="note">只读诊断直接运行，写操作会请求审批</span>
+          <button class="text" data-act="chat-new">✳ 交给 AI</button>
         </div>
-        <div class="card quick">
-          <span class="prompt">$</span>
-          <select class="select" id="quickHost" style="max-width:190px;height:30px;padding:4px 26px 4px 9px;font-size:11.5px">
-            ${hosts.length ? hosts.map((h) => `<option value="${h.id}" ${h.id === quickHost ? 'selected' : ''}>${esc(h.name)}</option>`).join('') : '<option value="">先添加服务器</option>'}
-          </select>
-          <input id="quickCmd" placeholder="例如：uptime && df -h   （Enter 执行）" autocomplete="off">
-          <button class="btn primary" data-act="quick-run" ${hosts.length ? '' : 'disabled'}>执行</button>
+        <div class="list">
+          <div class="quick">
+            <span class="prompt">$</span>
+            <select class="select" id="quickHost">
+              ${hosts.length ? hosts.map((h) => `<option value="${h.id}" ${h.id === quickHost ? 'selected' : ''}>${esc(h.name)}</option>`).join('') : '<option value="">先添加服务器</option>'}
+            </select>
+            <input id="quickCmd" placeholder="例如：uptime && df -h   （Enter 执行）" autocomplete="off">
+            <button class="text primary" data-act="quick-run" ${hosts.length ? '' : 'disabled'}>执行</button>
+          </div>
+          ${S.quick.output || S.quick.runId ? `<div class="quick-out">
+            <div class="row" style="min-height:34px;padding:5px 12px"><span class="note">实时输出</span><span id="quickStatus">${S.quick.status ? runStatus(S.quick.status, 0) : ''}</span><span class="spacer"></span><button class="text" data-act="quick-clear">关闭</button></div>
+            <pre id="quickOut" class="out-block">${esc(S.quick.output || '')}</pre>
+          </div>` : ''}
         </div>
-        ${S.quick.output || S.quick.runId ? `<div class="card" style="margin-top:9px;overflow:hidden">
-          <div class="row" style="padding:8px 12px;border-bottom:1px solid var(--line-2)"><span class="small faint">实时输出</span><span id="quickStatus">${S.quick.status ? runStatus(S.quick.status, 0) : ''}</span><span class="spacer"></span><button class="btn sm ghost" data-act="quick-clear" title="关闭输出">✕ 关闭</button></div>
-          <pre id="quickOut" class="out-block" style="border-radius:0;max-height:260px">${esc(S.quick.output || '')}</pre>
-        </div>` : ''}
       </div>
 
       <div class="section">
-        <div class="section-head"><h2>服务器</h2><span class="sub">${hosts.length} 台 · ${online} 在线</span><span class="spacer"></span>
-          <button class="btn sm" data-act="host-add">＋ 添加</button>
-          <button class="btn sm ghost" data-act="nav-hosts">全部 →</button>
+        <div class="row-head"><span class="label">服务器</span><span class="spacer"></span><span class="note">${hosts.length} 台 · ${online} 在线</span>
+          <button class="text action" data-act="host-add">＋ 添加</button>
+          <button class="text" data-act="nav-hosts">全部 →</button>
         </div>
-        ${hosts.length ? `<div class="host-grid stagger">${hosts.slice(0, 8).map((h, i) => `<div style="--i:${i}">${hostCard(h)}</div>`).join('')}</div>` :
-          `<div class="card">${emptyState('▤', '还没有服务器', '添加第一台服务器，或从 ~/.ssh/config 导入。', '<button class="btn primary sm" data-act="host-add" style="margin-top:6px">添加服务器</button>')}</div>`}
+        <div class="list">
+          ${hosts.length ? hosts.slice(0, 8).map(hostRow).join('') : emptyState('▤', '还没有服务器', '添加第一台服务器，或从 ~/.ssh/config 导入。', '<button class="text primary" data-act="host-add">添加服务器</button>')}
+        </div>
       </div>
 
       <div class="section">
-        <div class="section-head"><h2>最近命令</h2><span class="sub">来自网页、CLI 与 AI</span><span class="spacer"></span>
-          <button class="btn sm ghost" data-act="nav-history">查看全部 →</button>
+        <div class="row-head"><span class="label">最近命令</span><span class="spacer"></span><span class="note">来自网页、CLI 与 AI</span>
+          <button class="text" data-act="nav-history">查看全部 →</button>
         </div>
-        <div class="card" style="overflow:hidden">
-          ${runs.length ? `<table class="table"><thead><tr><th>时间</th><th>服务器</th><th>命令</th><th>来源</th><th>风险</th><th>状态</th><th class="num">耗时</th></tr></thead><tbody>
-            ${runs.slice(0, 10).map((r) => `<tr class="click" data-act="open-run" data-id="${r.id}">
-              <td class="num small muted">${clock(r.startedAt)}</td>
-              <td><span class="pill">${esc(r.hostName)}</span></td>
-              <td class="mono" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(trunc(r.command, 90))}</td>
-              <td class="small muted">${esc(r.via)}</td>
-              <td>${riskBadge(r.risk)}</td>
-              <td>${runStatus(r.status, r.exitCode)}</td>
-              <td class="num small muted">${dur(r.durationMs)}</td>
-            </tr>`).join('')}
-          </tbody></table>` : emptyState('≡', '还没有执行记录', '在快捷执行里运行一条只读命令，或打开终端。')}
+        <div class="list">
+          ${runs.length ? runs.slice(0, 10).map(runRow).join('') : emptyState('≡', '还没有执行记录', '在快捷执行里运行一条只读命令，或打开终端。')}
         </div>
-      </div>
-    </div>`;
-  }
-
-  function hostCard(h) {
-    const online = isOnline(h);
-    const tags = (h.tags || []).map((t) => `<span class="pill">${esc(t)}</span>`).join('');
-    return `<div class="card host-card">
-      <div class="host-top">
-        <div style="min-width:0;flex:1">
-          <div class="host-name trunc">${esc(h.name)} ${h.readOnly ? '<span class="pill">只读</span>' : ''}</div>
-          <div class="host-addr trunc">${esc(h.username)}@${esc(h.addr)}:${h.port}</div>
-        </div>
-        ${statusLine(h)}
-      </div>
-      <div class="host-meta">
-        ${h.group ? `<span class="pill accent">${esc(h.group)}</span>` : ''}
-        ${tags}
-        ${h.lastLatencyMs ? `<span class="pill">${h.lastLatencyMs}ms</span>` : ''}
-        ${h.jump ? `<span class="pill violet">跳板 ${esc(h.jump)}</span>` : ''}
-      </div>
-      <div class="host-foot">
-        <button class="btn" data-act="host-terminal" data-id="${h.id}">终端</button>
-        <button class="btn" data-act="host-detail" data-id="${h.id}">详情</button>
-        <button class="btn ghost" data-act="host-check" data-id="${h.id}">检查</button>
-        <span class="spacer"></span>
-        <button class="btn ghost sm" data-act="host-edit" data-id="${h.id}">编辑</button>
       </div>
     </div>`;
   }
@@ -702,19 +777,18 @@
     const filtered = hosts.filter((h) => !q || [h.name, h.addr, h.username, h.group, ...(h.tags || [])].join(' ').toLowerCase().includes(q));
     const online = hosts.filter(isOnline).length;
     return `<div class="page-enter">
-      <div class="row wrap" style="margin-bottom:14px">
-        <div class="searchbox" style="width:260px"><span class="si">⌕</span><input id="hostSearch" value="${esc(S.hostQuery || '')}" placeholder="搜索名称、地址、标签…"></div>
+      <div class="toolbar">
+        <div class="searchbox" style="width:min(300px,100%)"><span class="si">⌕</span><input id="hostSearch" value="${esc(S.hostQuery || '')}" placeholder="搜索名称、地址、标签…"></div>
         <span class="spacer"></span>
-        <button class="btn sm" data-act="host-check-all">检查全部</button>
-        <button class="btn sm" data-act="import-ssh">从 SSH config 导入</button>
-        <button class="btn sm primary" data-act="host-add">＋ 添加服务器</button>
+        <span class="note">${hosts.length} 台 · ${online} 在线</span>
+        <button class="text action" data-act="host-check-all">检查全部</button>
+        <button class="text action" data-act="import-ssh">从 SSH config 导入</button>
+        <button class="text primary" data-act="host-add">＋ 添加服务器</button>
       </div>
-      <div class="row small muted" style="margin-bottom:10px">
-        <span>${hosts.length} 台服务器</span><span>·</span><span>${online} 在线</span>
-        ${S.state?.server?.readOnly ? '<span class="pill amber">全局只读</span>' : ''}
+      <div class="list">
+        ${filtered.length ? filtered.map(hostRow).join('') :
+          emptyState('▤', q ? '没有匹配的服务器' : '还没有服务器', q ? '换个关键词试试。' : '添加服务器后即可执行命令、打开终端，或让 AI 管理。', q ? '' : '<button class="text primary" data-act="host-add">添加服务器</button>')}
       </div>
-      ${filtered.length ? `<div class="host-grid stagger">${filtered.map((h, i) => `<div style="--i:${i}">${hostCard(h)}</div>`).join('')}</div>` :
-        `<div class="card">${emptyState('▤', q ? '没有匹配的服务器' : '还没有服务器', q ? '换个关键词试试。' : '添加服务器后即可执行命令、打开终端，或让 AI 管理。', q ? '' : '<button class="btn primary sm" data-act="host-add" style="margin-top:6px">添加服务器</button>')}</div>`}
     </div>`;
   }
 
@@ -760,12 +834,13 @@
         <div class="modal-foot"><span class="spacer"></span><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">${host ? '保存' : '添加'}</button></div>
       </form>`);
     const form = $('#modalRoot form');
+    const authSel = form?.querySelector('[name="authType"]');
     const sync = () => {
-      const v = form.authType.value;
+      const v = authSel?.value || 'password';
       $('.auth-password', form).style.display = v === 'password' ? '' : 'none';
       $('.auth-key', form).style.display = v === 'key' ? '' : 'none';
     };
-    form.authType.addEventListener('change', sync);
+    authSel?.addEventListener('change', sync);
     sync();
   }
 
@@ -1088,7 +1163,7 @@
     const hosts = S.state?.hosts || [];
     const f = S.histFilter;
     return `<div class="page-enter hist-shell">
-      <div class="card hist-list">
+      <div class="list hist-list">
         <div class="filters">
           <div class="searchbox" style="flex:1;min-width:120px"><span class="si">⌕</span><input id="histQ" value="${esc(f.q)}" placeholder="搜索命令或输出…"></div>
           <select class="select" id="histHost" style="width:130px">
@@ -1112,7 +1187,7 @@
           </div>`).join('') : emptyState('≡', '没有记录', '换个筛选条件，或先执行一条命令。')}
         </div>
       </div>
-      <div class="card hist-detail">
+      <div class="list hist-detail">
         ${S.histSel ? viewRunDetail(S.histSel) : `<div style="padding:20px">${emptyState('≡', '选择一条记录', '左侧列表展示命令、主机、状态与时间。')}</div>`}
       </div>
     </div>`;
@@ -1181,7 +1256,7 @@
     const ai = S.state?.ai || {};
     const cur = S.chat.sessions.find((s) => s.id === S.chat.id);
     return `<div class="page-enter">
-      <div class="card chat-shell">
+      <div class="list chat-shell">
         <div class="chat-side">
           <div class="chat-side-head"><span class="chat-side-title">对话</span><span class="spacer"></span><button class="btn sm primary" data-act="chat-new">＋ 新对话</button></div>
           <div class="chat-sessions" id="chatSessions">${chatSessionsHTML()}</div>
@@ -1340,38 +1415,39 @@
   // ---------------------------------------------------------------- insights
   function viewInsights() {
     const hosts = S.state?.hosts || [];
-    if (!hosts.length) return `<div class="page-enter"><div class="card">${emptyState('◔', '还没有可观察的服务器', '添加服务器后，可以一次采集全部主机的负载、内存与磁盘。', '<button class="btn primary sm" data-act="host-add" style="margin-top:6px">添加服务器</button>')}</div></div>`;
+    if (!hosts.length) return `<div class="page-enter"><div class="list">${emptyState('◔', '还没有可观察的服务器', '添加服务器后，可以一次采集全部主机的负载、内存与磁盘。', '<button class="text primary" data-act="host-add">添加服务器</button>')}</div></div>`;
     const loaded = hosts.filter((h) => S.probes[h.id]).length;
     return `<div class="page-enter">
-      <div class="row wrap" style="margin-bottom:13px">
-        <span class="small muted">${loaded}/${hosts.length} 台已采集</span>
-        ${loaded ? '' : '<span class="pill amber">尚未采集</span>'}
+      <div class="toolbar">
+        <span class="note">${loaded}/${hosts.length} 台已采集</span>
+        ${loaded ? '' : '<span class="pm-chip">尚未采集</span>'}
         <span class="spacer"></span>
-        <button class="btn sm" data-act="probe-all">采集全部</button>
-        <button class="btn sm ghost" data-act="refresh">刷新页面</button>
+        <button class="text action" data-act="probe-all">采集全部</button>
+        <button class="text" data-act="refresh">刷新页面</button>
       </div>
-      <div class="insight-grid stagger">
-        ${hosts.map((h, i) => { const p = S.probes[h.id]; return `<div style="--i:${i}"><div class="card metric">
-          <div class="metric-head">
-            <span class="name">${esc(h.name)}</span>${statusLine(h)}
-            <span class="spacer"></span>
-            <button class="btn sm ghost" data-act="probe-one" data-id="${h.id}">${p ? '刷新' : '采集'}</button>
-          </div>
-          ${p ? `
-            <div class="small faint" style="margin-bottom:7px">${esc(trunc(p.os || '', 48))} · ${esc(p.uptime || '')}</div>
-            <div class="metric-row"><span style="width:32px">负载</span><span class="mono small">${(p.load1 ?? 0).toFixed(2)} / ${p.cpus || '?'} 核</span><span class="spacer"></span><span class="faint small">${p.load1 > (p.cpus || 1) ? '偏高' : '正常'}</span></div>
-            <div class="metric-row"><span style="width:32px">内存</span><div class="metric-bar ${p.memPercent > 85 ? 'red' : p.memPercent > 65 ? 'amber' : 'green'}"><i style="width:${pct(p.memPercent)}%"></i></div><span class="mono small">${pct(p.memPercent).toFixed(0)}%</span></div>
-            <div class="metric-row"><span style="width:32px">磁盘</span><div class="metric-bar ${p.diskPercent > 85 ? 'red' : p.diskPercent > 65 ? 'amber' : 'green'}"><i style="width:${pct(p.diskPercent)}%"></i></div><span class="mono small">${pct(p.diskPercent).toFixed(0)}%</span></div>
-            <dl class="kv" style="margin-top:11px;padding-top:9px;border-top:1px solid var(--line-2)">
-              <dt>内存</dt><dd>${bytes(p.memUsed)} / ${bytes(p.memTotal)}</dd>
-              <dt>磁盘</dt><dd>${bytes(p.diskUsed)} / ${bytes(p.diskTotal)}</dd>
-              <dt>IP</dt><dd class="mono small">${esc(trunc((p.ips || []).join(', '), 34))}</dd>
-              <dt>能力</dt><dd>${p.hasDocker ? '<span class="pill">docker</span> ' : ''}${p.hasSystemd ? '<span class="pill">systemd</span>' : ''}${!p.hasDocker && !p.hasSystemd ? '—' : ''}</dd>
-            </dl>` : `<div class="callout" style="margin-top:2px">还没有这台服务器的数据。<button class="btn sm" data-act="probe-one" data-id="${h.id}" style="margin-top:7px">立即采集</button></div>`}
-        </div></div>`; }).join('')}
+      <div class="list">
+        ${hosts.map((h) => {
+          const p = S.probes[h.id];
+          const tone = (v, warn, bad) => v > bad ? 'red' : v > warn ? 'amber' : 'green';
+          return `<div class="row insight-row">
+            <span class="ic">${ic('chart', 18)}</span>
+            <div class="who">
+              <div class="name">${esc(h.name)} ${statusLine(h)}</div>
+              <div class="sub">${p ? esc(trunc(p.os || '', 46)) + ' · ' + esc(p.uptime || '') : '还没有采集数据'}</div>
+            </div>
+            ${p ? `<div class="meters">
+              <div class="meter"><span>负载</span><i class="${p.load1 > (p.cpus || 1) ? 'amber' : 'green'}" style="width:${clamp((p.load1 / Math.max(1, p.cpus || 1)) * 100, 0, 100)}%"></i><b>${(p.load1 ?? 0).toFixed(2)}</b></div>
+              <div class="meter"><span>内存</span><i class="${tone(p.memPercent, 65, 85)}" style="width:${pct(p.memPercent)}%"></i><b>${pct(p.memPercent).toFixed(0)}%</b></div>
+              <div class="meter"><span>磁盘</span><i class="${tone(p.diskPercent, 65, 85)}" style="width:${pct(p.diskPercent)}%"></i><b>${pct(p.diskPercent).toFixed(0)}%</b></div>
+            </div>` : `<span class="note">未采集</span>`}
+            <button class="text" data-act="probe-one" data-id="${h.id}">${p ? '刷新' : '采集'}</button>
+          </div>`;
+        }).join('')}
       </div>
+      <div class="note" style="padding:0 2px">负载按 CPU 核数归一；内存与磁盘超过 65% 变黄，85% 变红。点击服务器可查看完整系统信息。</div>
     </div>`;
   }
+
   async function probeAll() {
     const hosts = (S.state?.hosts || []).filter((h) => !S.probes[h.id]);
     if (!hosts.length) { toast('已是最新', '所有主机都已采集，可单独刷新。', 'info'); return; }
@@ -1398,33 +1474,69 @@
   async function loadPlugins() {
     try { S.plugins = await api('/plugins'); } catch (e) { toast('读取插件失败', e.message, 'err'); S.plugins = { plugins: [], recipes: [], dir: '' }; }
   }
-  function viewPlugins() {
-    const data = S.plugins || { plugins: [], recipes: [], dir: '' };
-    const recipes = data.recipes || [];
-    const plugins = data.plugins || [];
-    return `<div class="page-enter">
-      <div class="callout" style="margin-bottom:14px">内置运维配方随 assh 提供，零配置可用；插件是本地子进程，通过 JSON-RPC 暴露工具。目录：<span class="code-inline">${esc(data.dir || '~/.assh/plugins')}</span></div>
-      <div class="section-head"><h2>内置配方</h2><span class="sub">一键执行常见诊断</span><span class="spacer"></span><span class="pill accent">${recipes.length} 个</span></div>
-      <div class="host-grid stagger" style="margin-bottom:22px">
-        ${recipes.map((r, i) => `<div style="--i:${i}"><div class="card card-pad" style="height:100%;display:flex;flex-direction:column">
-          <div class="row"><span style="font-weight:600">${esc(r.name)}</span><span class="spacer"></span>${riskBadge(r.risk)}</div>
-          <p class="small muted" style="margin:6px 0 10px;flex:1">${esc(r.description)}</p>
-          <div class="row wrap"><span class="pill">${(r.tags || []).map(esc).join(' · ')}</span><span class="spacer"></span><button class="btn sm" data-act="recipe-run" data-name="${esc(r.name)}" data-command="${esc(r.command)}">运行</button></div>
-        </div></div>`).join('')}
+  function pluginCard(p) {
+    const initial = (p.name || p.id || '?').trim().slice(0, 1).toUpperCase();
+    const tools = p.tools || [];
+    return `<div class="pm-card">
+      <div class="pm-top">
+        <div class="pm-logo">${esc(initial)}</div>
+        <div class="pm-who">
+          <div class="pm-name"><b>${esc(p.name || p.id)}</b><span class="pm-chip">${esc(p.version || '—')}</span></div>
+          <div class="pm-by">本地插件 · ${tools.length} 个工具${p.error ? ' · <span style="color:var(--red)">' + esc(p.error) + '</span>' : ''}</div>
+        </div>
+        <button class="pm-act ${p.enabled ? '' : 'get'}" data-act="plugin-toggle" data-id="${esc(p.id)}" data-enabled="${p.enabled ? '0' : '1'}">${p.enabled ? '停用' : '启用'}</button>
       </div>
-      <div class="section-head"><h2>已安装插件</h2><span class="sub">本地进程，权限与 assh 相同</span><span class="spacer"></span><button class="btn sm ghost" data-act="plugins-reload">重新扫描</button></div>
-      ${plugins.length ? `<div class="table" style="border:1px solid var(--line);border-radius:14px;overflow:hidden">
-        <table class="table"><thead><tr><th>插件</th><th>版本</th><th>工具</th><th>状态</th><th></th></tr></thead><tbody>
-        ${plugins.map((p) => `<tr>
-          <td><div style="font-weight:600">${esc(p.name)}</div><div class="small muted">${esc(p.description || '')}${p.error ? ` · <span style="color:var(--red)">${esc(p.error)}</span>` : ''}</div></td>
-          <td class="mono small">${esc(p.version || '—')}</td>
-          <td>${(p.tools || []).map((t) => `<button class="btn sm ghost" style="height:22px;padding:0 7px;font-size:10.5px;border:1px solid var(--line)" title="${esc(t.description || '')} · 风险 ${esc(t.risk || 'safe')}" data-act="plugin-tool" data-id="${esc(p.id)}" data-tool="${esc(t.name)}" data-plugin="${esc(p.name)}">${esc(t.name)}</button>`).join(' ') || '<span class="muted small">无工具</span>'}</td>
-          <td>${p.enabled ? '<span class="pill green"><span class="dot"></span>启用</span>' : '<span class="pill">停用</span>'}</td>
-          <td><button class="btn sm ghost" data-act="plugin-toggle" data-id="${esc(p.id)}" data-enabled="${p.enabled ? '0' : '1'}">${p.enabled ? '停用' : '启用'}</button></td>
-        </tr>`).join('')}
-        </tbody></table></div>` : `<div class="card">${emptyState('⬡', '还没有安装插件', '把插件目录放进 ~/.assh/plugins/<id>/，其中包含 plugin.json 与可执行文件。', '<a class="btn sm" style="margin-top:6px" href="https://github.com" target="_blank">查看协议</a>')}</div>`}
+      <p class="pm-sum">${esc(p.description || '没有描述。')}</p>
+      <div class="pm-meta">
+        <span class="pm-chip ${p.enabled ? 'up' : 'bad'}">${p.enabled ? '启用' : '停用'}</span>
+        ${tools.map((t) => `<button class="pm-chip" title="${esc(t.description || '')} · 风险 ${esc(t.risk || 'safe')}" data-act="plugin-tool" data-id="${esc(p.id)}" data-tool="${esc(t.name)}" data-plugin="${esc(p.name)}">${esc(t.name)}</button>`).join('')}
+      </div>
     </div>`;
   }
+  function recipeCard(r) {
+    return `<div class="pm-card">
+      <div class="pm-top">
+        <div class="pm-logo">${ic('terminal', 17)}</div>
+        <div class="pm-who">
+          <div class="pm-name"><b>${esc(r.name)}</b>${riskBadge(r.risk)}</div>
+          <div class="pm-by">内置配方 · 随 assh 提供</div>
+        </div>
+        <button class="pm-act primary" data-act="recipe-run" data-name="${esc(r.name)}" data-command="${esc(r.command)}">运行</button>
+      </div>
+      <p class="pm-sum">${esc(r.description || '')}</p>
+      <div class="pm-meta">${(r.tags || []).map((t) => `<span class="pm-chip soft">${esc(t)}</span>`).join('') || '<span class="pm-chip soft">诊断</span>'}</div>
+    </div>`;
+  }
+  function viewPlugins() {
+    const data = S.plugins || { plugins: [], recipes: [], dir: '' };
+    const q = (S.pluginQuery || '').toLowerCase();
+    const recipes = (data.recipes || []).filter((r) => !q || [r.name, r.description, ...(r.tags || [])].join(' ').toLowerCase().includes(q));
+    const plugins = (data.plugins || []).filter((p) => !q || [p.name, p.id, p.description, ...(p.tools || []).map((t) => t.name)].join(' ').toLowerCase().includes(q));
+    return `<div class="page-enter">
+      <div class="toolbar pm-head">
+        <div class="pm-find"><span>⌕</span><input id="pluginFind" value="${esc(S.pluginQuery || '')}" placeholder="搜索插件与配方…" autocomplete="off"></div>
+        <span class="spacer"></span>
+        <span class="note">${plugins.length} 个插件 · ${recipes.length} 个配方</span>
+        <button class="text action" data-act="plugins-reload">重新扫描</button>
+      </div>
+      <div class="pm-body">
+        <section class="pm-sec">
+          <div class="pm-sechead"><h3>已安装</h3><span>本地子进程，通过 JSON-RPC 暴露工具</span></div>
+          ${plugins.length ? `<div class="pm-grid">${plugins.map(pluginCard).join('')}</div>` :
+            `<div class="pm-empty">${ic('plug', 20)}<b>还没有安装插件</b><span>把插件目录放进 <span class="code-inline">${esc(data.dir || '~/.assh/plugins')}</span>，其中包含 plugin.json 与可执行文件。</span></div>`}
+        </section>
+        <section class="pm-sec">
+          <div class="pm-sechead"><h3>内置配方</h3><span>一键执行常见诊断，零配置可用</span></div>
+          <div class="pm-grid">${recipes.map(recipeCard).join('')}</div>
+        </section>
+        <div class="pm-foot">
+          <p class="pm-trust">${ic('shield', 14)}插件以本地进程运行，权限与 assh 相同；只安装你信任的插件。破坏性工具调用仍会进入审批。</p>
+          <span class="note">目录 ${esc(data.dir || '~/.assh/plugins')}</span>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function openRecipe(name, command) {
     const hosts = S.state?.hosts || [];
     openModal(`
@@ -1440,52 +1552,335 @@
 
   // ---------------------------------------------------------------- masking
   async function loadMasking() {
-    try { S.masking = await api('/masking'); } catch (e) { toast('读取脱敏设置失败', e.message, 'err'); }
+    try {
+      S.masking = await api('/masking');
+      S.maskLog = S.masking.recent || [];
+    } catch (e) { toast('读取脱敏设置失败', e.message, 'err'); }
   }
+  function maskDays(n = 14) {
+    const out = Array(n).fill(0);
+    const now = Date.now();
+    for (const ev of S.maskLog) {
+      const day = Math.floor((now - new Date(ev.at).getTime()) / 86400000);
+      if (day >= 0 && day < n) out[n - 1 - day] += ev.count || 0;
+    }
+    return out;
+  }
+  function maskKinds(kinds) {
+    return (kinds || []).map((k) => `<span class="msk-kind hit">${esc(k)}</span>`).join('') || '<span class="msk-kind">已脱敏</span>';
+  }
+  const MASK_DEMO = [
+    { id: 'secrets', name: '密钥与令牌', sub: '私钥、JWT、云厂商密钥、GitHub / OpenAI / Anthropic 令牌、password= 赋值', len: '密钥' },
+    { id: 'personal', name: '个人数据', sub: '邮箱、手机号、身份证号、银行卡、UUID', len: '个人' },
+    { id: 'custom', name: '自定义敏感词', sub: '项目代号、客户名称、租户标识，以及你写的正则规则', len: '自定义' },
+  ];
   function viewMasking() {
     const data = S.masking;
-    if (!data) return '<div class="page-enter"><div class="card card-pad"><div class="spinner"></div></div></div>';
+    if (!data) return '<div class="page-enter"><div class="list"><div class="skeleton" style="height:120px;margin:14px"></div></div></div>';
     const o = data.options || {};
     const words = (o.words || []).join('\n');
     const allow = (o.allow || []).join('\n');
     const rules = (o.rules || []).map((r) => `${r.kind}=${r.regex}`).join('\n');
+    const days = maskDays();
+    const peak = Math.max(1, ...days);
+    const recent = S.maskLog || [];
+    const last = recent[0];
+    const enabledRules = [o.secrets !== false, o.personal !== false, o.hostnames, (o.words || []).length, (o.rules || []).length].filter(Boolean).length;
     return `<div class="page-enter">
-      <div class="callout" style="margin-bottom:14px"><b>真实凭据永不离开这台机器。</b> 在发往 AI 之前，密码、令牌、私钥、邮箱、手机号等会被替换为 <span class="code-inline">{{KIND_XXXX}}</span> 占位符；映射使用本地密钥加密保存，模型回复里的占位符在显示前恢复。本机已保存 <b>${data.masked || 0}</b> 个映射。</div>
-      <div class="settings-grid">
-        <form class="card card-pad" data-form="masking">
-          <div class="section-head"><h2>脱敏规则</h2><span class="spacer"></span><label class="check"><span class="switch"><input type="checkbox" name="enabled" ${o.enabled !== false ? 'checked' : ''}><i></i></span></label></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">密钥与令牌</div><div class="sr-desc">私钥、JWT、云厂商密钥、GitHub/OpenAI/Anthropic 令牌、password= / api_key: 赋值</div></div><label class="switch"><input type="checkbox" name="secrets" ${o.secrets !== false ? 'checked' : ''}><i></i></label></div>
+      <div class="msk-card">
+        <div class="msk-head">
+          <div class="msk-title">
+            <h2>真实凭据永不离开这台机器</h2>
+            <div class="msk-sub">在发往 AI 之前，密码、令牌、私钥、邮箱等会被替换为本地占位符；回复里的占位符在显示前恢复。映射使用本机密钥加密保存。</div>
+          </div>
+          <span class="msk-off-ic">${ic('shield', 22)}</span>
+        </div>
+        <div class="msk-band">
+          <div class="msk-nums"><span class="msk-num">${data.masked || 0}</span><span class="msk-unit">个本地映射</span></div>
+          <div class="msk-stats">
+            <div class="msk-stat"><b>${enabledRules}</b><span>启用规则组</span></div>
+            <div class="msk-stat"><b>${recent.reduce((n, e) => n + (e.count || 0), 0)}</b><span>近期脱敏次数</span></div>
+            <div class="msk-stat"><b>${last ? ago(last.at) : '—'}</b><span>最近一次</span></div>
+          </div>
+        </div>
+        <div class="msk-days" aria-hidden="true">
+          ${days.map((v, i) => `<span class="msk-day ${v ? '' : 'zero'} ${i === days.length - 1 ? 'now' : ''}" style="height:${v ? Math.max(5, (v / peak) * 26) : 3}px" title="${v} 处"></span>`).join('')}
+        </div>
+        <div class="msk-flow" aria-hidden="true">
+          <div class="msk-flow-node"><b>本机</b></div><div class="msk-flow-link"><i></i></div>
+          <div class="msk-flow-node">脱敏</div><div class="msk-flow-link"><i></i></div>
+          <div class="msk-flow-node">AI 提供商</div><div class="msk-flow-link"><i></i></div>
+          <div class="msk-flow-node">回复还原</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">脱敏什么</span><span class="spacer"></span><span class="note">点击展开示例</span></div>
+        <div class="msk-demo">
+          ${MASK_DEMO.map((d) => `<div>
+            <button class="md-row" data-act="mask-demo" data-id="${d.id}" aria-expanded="${S.maskOpen === d.id ? 'true' : 'false'}">
+              <span class="md-thumb">${ic('shield', 16)}</span>
+              <span class="md-words"><span class="md-name">${d.name}</span><span class="md-sub">${d.sub}</span></span>
+              <span class="md-len">${d.len}</span>
+              <span class="md-chev">›</span>
+            </button>
+            ${S.maskOpen === d.id ? `<div class="md-body">
+              <div class="md-step"><b>原文</b><p>password=Hunter2! · alice@example.com · sk-proj-AbCdEfGhIjKlMnOpQrStUv</p></div>
+              <div class="md-step"><b>发给 AI</b><p><code>{{PASSWORD_7K2M}}</code> · <code>{{EMAIL_X9Q4}}</code> · <code>{{OPENAI_KEY_4F8P}}</code></p></div>
+            </div>` : ''}
+          </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">最近脱敏</span><span class="spacer"></span><span class="msk-live"><i></i>实时</span></div>
+        ${S.maskSel ? `<div class="msk-one" style="margin-bottom:8px">
+          <div class="msk-onebar"><button class="text msk-back" data-act="mask-close">← 返回</button><span class="msk-crumb">/</span><span class="msk-when">${new Date(S.maskSel.at).toLocaleString('zh-CN')}</span><span class="spacer"></span><button class="text" data-act="mask-close">关闭</button></div>
+          <div class="msk-req">
+            <div class="msk-who"><span class="msk-chip">${esc(S.maskSel.route || '对话运维')}</span>${S.maskSel.model ? `<span class="msk-chip mono">${esc(S.maskSel.model)}</span>` : ''}<span class="msk-chip">${S.maskSel.count} 处</span></div>
+          </div>
+          <div class="msk-onegrid">
+            <div><div class="msk-chead"><h2>命中的规则</h2></div><div class="msk-msgs"><div class="msk-msg"><div class="msk-mhead"><span class="msk-role">kinds</span></div><div class="msk-text">${maskKinds(S.maskSel.kinds)}</div></div></div></div>
+            <div><div class="msk-chead"><h2>处理方式</h2></div><ol class="msk-steps">
+              <li><i class="msk-sdot"></i><div><div class="msk-st">在本机替换</div><div class="msk-ss">真实值写入本地加密映射，离开本机的是确定性占位符。</div></div></li>
+              <li><i class="msk-sdot"></i><div><div class="msk-st">模型只看到占位符</div><div class="msk-ss">同一个值永远是同一个占位符，模型可以推理，但无法还原。</div></div></li>
+              <li><i class="msk-sdot"></i><div><div class="msk-st">显示前恢复</div><div class="msk-ss">模型回复里的占位符在这台机器上换回原值。</div></div></li>
+            </ol></div>
+          </div>
+        </div>` : ''}
+        <div class="msk-list">
+          ${recent.length ? recent.slice(0, 40).map((ev) => `<button class="msk-row" data-act="mask-open" data-id="${esc(ev.id)}">
+            <span class="msk-time">${clock(ev.at)}</span>
+            <span class="msk-route">${esc(ev.route || '对话运维')}</span>
+            <span class="msk-model">${esc(ev.model || '')}</span>
+            <span class="msk-kinds">${maskKinds(ev.kinds)}</span>
+            <span class="msk-n">${ev.count}</span>
+            <span class="msk-chev">›</span>
+          </button>`).join('') : `<div class="msk-none">还没有脱敏记录。与 AI 对话或通过本地网关请求时，命中敏感内容的记录会出现在这里。</div>`}
+        </div>
+      </div>
+
+      <div class="set-grid">
+        <form class="list msk-settings" data-form="masking">
+          <div class="row" style="min-height:46px"><div class="who"><div class="name">脱敏规则</div><div class="sub">保存后立即对 AI 与本地网关生效</div></div><label class="switch"><input type="checkbox" name="enabled" ${o.enabled !== false ? 'checked' : ''}><i></i></label></div>
+          <div class="setting-row"><div class="sr-main"><div class="sr-title">密钥与令牌</div><div class="sr-desc">私钥、JWT、云厂商密钥、GitHub / OpenAI / Anthropic 令牌、password= / api_key: 赋值</div></div><label class="switch"><input type="checkbox" name="secrets" ${o.secrets !== false ? 'checked' : ''}><i></i></label></div>
           <div class="setting-row"><div class="sr-main"><div class="sr-title">个人数据</div><div class="sr-desc">邮箱、手机号、身份证号、银行卡、UUID</div></div><label class="switch"><input type="checkbox" name="personal" ${o.personal !== false ? 'checked' : ''}><i></i></label></div>
           <div class="setting-row"><div class="sr-main"><div class="sr-title">内网 IP</div><div class="sr-desc">把 IPv4 地址也视作敏感信息</div></div><label class="switch"><input type="checkbox" name="hostnames" ${o.hostnames ? 'checked' : ''}><i></i></label></div>
-          <div class="grid2" style="margin-top:14px">
-            <div class="field"><label>自定义敏感词（每行一个）</label><textarea class="textarea" name="words" placeholder="项目代号&#10;客户名称">${esc(words)}</textarea></div>
-            <div class="field"><label>白名单（不脱敏）</label><textarea class="textarea" name="allow" placeholder="admin@example.com">${esc(allow)}</textarea></div>
+          <div class="set-form">
+            <div class="grid2">
+              <div class="field"><label>自定义敏感词（每行一个）</label><textarea class="textarea" name="words" placeholder="项目代号&#10;客户名称">${esc(words)}</textarea></div>
+              <div class="field"><label>白名单（不脱敏）</label><textarea class="textarea" name="allow" placeholder="admin@example.com">${esc(allow)}</textarea></div>
+            </div>
+            <div class="field"><label>自定义规则（每行 <span class="code-inline">KIND=正则</span>）</label><textarea class="textarea" name="rules" placeholder="TENANT=acme-[0-9]{6}">${esc(rules)}</textarea><div class="hint">规则区分大小写；KIND 会成为占位符前缀。</div></div>
+            <div class="row wrap" style="gap:18px">
+              <label class="check"><input type="checkbox" name="wordsAnyCase" ${o.wordsAnyCase !== false ? 'checked' : ''}>敏感词忽略大小写</label>
+              <label class="check"><input type="checkbox" name="wordsWhole" ${o.wordsWhole ? 'checked' : ''}>仅匹配完整单词</label>
+            </div>
+            <div class="row"><span class="spacer"></span><button type="submit" class="text primary">保存设置</button></div>
           </div>
-          <div class="field" style="margin-top:12px"><label>自定义规则（每行 <span class="code-inline">KIND=正则</span>）</label><textarea class="textarea" name="rules" placeholder="TENANT=acme-[0-9]{6}">${esc(rules)}</textarea><div class="hint">规则区分大小写；KIND 会成为占位符前缀。</div></div>
-          <div class="row wrap" style="gap:18px;margin-top:12px">
-            <label class="check"><input type="checkbox" name="wordsAnyCase" ${o.wordsAnyCase !== false ? 'checked' : ''}>敏感词忽略大小写</label>
-            <label class="check"><input type="checkbox" name="wordsWhole" ${o.wordsWhole ? 'checked' : ''}>仅匹配完整单词</label>
-          </div>
-          <div class="row" style="margin-top:15px"><span class="spacer"></span><button type="submit" class="btn primary">保存设置</button></div>
         </form>
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <div class="card card-pad">
-            <div class="section-head"><h2>实时预览</h2><span class="spacer"></span><button class="btn sm" data-act="mask-preview">预览</button></div>
-            <textarea class="textarea" id="maskPreviewIn" rows="5" style="margin-bottom:9px">服务器密码是 password=Hunter2!，邮箱 alice@example.com，令牌 sk-proj-AbCdEfGhIjKlMnOpQrStUv。</textarea>
+        <div class="list">
+          <div class="row" style="min-height:46px"><div class="who"><div class="name">实时预览</div><div class="sub">不会保存或上传这段文本</div></div><button class="text action" data-act="mask-preview">预览</button></div>
+          <div class="set-form">
+            <textarea class="textarea" id="maskPreviewIn" rows="5">服务器密码是 password=Hunter2!，邮箱 alice@example.com，令牌 sk-proj-AbCdEfGhIjKlMnOpQrStUv。</textarea>
             <div class="mask-preview" id="maskPreviewOut">点击“预览”查看脱敏结果。</div>
-            <div class="small faint" id="maskPreviewHits" style="margin-top:7px"></div>
+            <div class="note" id="maskPreviewHits"></div>
           </div>
-          <div class="card card-pad">
-            <div class="section-head"><h2>这些内容不会上传</h2></div>
-            <ul class="small muted" style="margin:0;padding-left:18px;line-height:1.8">
-              <li>服务器密码、私钥口令、AI API Key</li>
-              <li>私钥全文、JWT、云厂商访问密钥</li>
-              <li>邮箱、手机号、身份证、银行卡</li>
-              <li>你指定的项目代号、客户名称</li>
-            </ul>
-            <div class="divider"></div>
-            <div class="small faint">占位符是确定性的：同一个密码永远是同一个占位符，因此对话可读且可缓存，但无法反推出原值。</div>
+          <div class="set-note">占位符是确定性的：同一个密码永远是同一个占位符，因此对话可读且可缓存，但无法反推出原值。</div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------- routing
+  function hostSpark(name) {
+    const buckets = Array(16).fill(0);
+    const now = Date.now();
+    for (const ev of S.activity) {
+      if (ev.host !== name) continue;
+      const age = (now - new Date(ev.at).getTime()) / 1000;
+      if (age < 0 || age > 64) continue;
+      buckets[15 - Math.floor(age / 4)]++;
+    }
+    const peak = Math.max(1, ...buckets);
+    return `<span class="rt-spark" aria-hidden="true">${buckets.map((v) => `<i style="height:${v ? Math.max(3, (v / peak) * 18) : 2}px"></i>`).join('')}</span>`;
+  }
+  function liveBadge(x, h) {
+    if (x.state === 'run') return '<span class="status-line online"><span class="dot pulse"></span>执行中</span>';
+    if (x.state === 'terminal') return '<span class="status-line online"><span class="dot pulse"></span>终端</span>';
+    if (x.state === 'approval') return '<span class="status-line" style="color:var(--amber)"><span class="dot"></span>待审批</span>';
+    if (x.state === 'probe') return '<span class="status-line" style="color:var(--cyan)"><span class="dot"></span>采集中</span>';
+    if (!isOnline(h)) return '<span class="status-line offline"><span class="dot"></span>离线</span>';
+    return '<span class="status-line online"><span class="dot"></span>在线</span>';
+  }
+  function viewRouting() {
+    const hosts = S.state?.hosts || [];
+    const online = hosts.filter(isOnline).length;
+    const running = hosts.reduce((n, h) => n + (S.hostLive[h.name]?.running || 0), 0);
+    const terminals = hosts.filter((h) => S.hostLive[h.name]?.state === 'terminal').length;
+    const approvals = hosts.filter((h) => S.hostLive[h.name]?.state === 'approval').length;
+    const evPerMin = S.live.series.reduce((n, x) => n + x.e, 0);
+    const evs = S.activity.slice(0, 24);
+    const bySource = { web: 0, cli: 0, ai: 0, mcp: 0 };
+    for (const r of (S.state?.recentRuns || [])) if (bySource[r.via] != null) bySource[r.via]++;
+    return `<div class="page-enter">
+      <div class="toolbar">
+        <span class="status-line online"><span class="dot pulse"></span>实时</span>
+        <span class="note">每一条命令、终端与 AI 工具调用都会落到对应服务器</span>
+        <span class="spacer"></span>
+        <button class="text action" data-act="routing-refresh">刷新</button>
+      </div>
+
+      <div class="rt-flow">
+        <div class="rt-col">
+          <span class="rt-label">入口</span>
+          <span class="rt-node">网页 <b>${bySource.web}</b></span>
+          <span class="rt-node">CLI <b>${bySource.cli}</b></span>
+          <span class="rt-node">AI <b>${bySource.ai}</b></span>
+          <span class="rt-node">MCP <b>${bySource.mcp}</b></span>
+        </div>
+        <span class="rt-arrow">→</span>
+        <div class="rt-col">
+          <span class="rt-label">本机策略</span>
+          <span class="rt-node">风险分类</span>
+          <span class="rt-node">审批闸门 <b>${approvals}</b></span>
+          <span class="rt-node">脱敏引擎</span>
+          <span class="rt-node">审计</span>
+        </div>
+        <span class="rt-arrow">→</span>
+        <div class="rt-col">
+          <span class="rt-label">服务器</span>
+          ${hosts.length ? hosts.slice(0, 4).map((h) => `<span class="rt-node ${S.hostLive[h.name]?.state === 'run' || S.hostLive[h.name]?.state === 'terminal' ? 'hot' : ''}">${esc(h.name)}</span>`).join('') : '<span class="rt-node">还没有服务器</span>'}
+          ${hosts.length > 4 ? `<span class="rt-node soft">+${hosts.length - 4}</span>` : ''}
+        </div>
+      </div>
+
+      <div class="list">
+        ${statRow('在线服务器', `${online} / ${hosts.length}`, hosts.length ? '连接状态来自最近一次检查与探测' : '添加服务器后开始路由', '')}
+        ${statRow('正在执行', String(running), running ? '命令结束后自动回落' : '当前没有运行中的命令', running ? 'amber' : 'green')}
+        ${statRow('活跃终端', String(terminals), terminals ? '真实 SSH 会话保持中' : '没有打开的终端会话', terminals ? 'amber' : '')}
+        ${statRow('事件/分', String(evPerMin), `${approvals ? approvals + ' 个审批等待处理 · ' : ''}SSE 实时流`, approvals ? 'amber' : '')}
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">服务器交互</span><span class="spacer"></span><span class="note">${hosts.length} 条路由 · 点击查看详情</span></div>
+        <div class="list">
+          ${hosts.length ? hosts.map((h) => {
+            const x = S.hostLive[h.name] || {};
+            return `<div class="row click rt-row" data-act="host-detail" data-id="${h.id}">
+              <span class="ic">${ic('server', 18)}</span>
+              <div class="who">
+                <div class="name">${esc(h.name)} ${liveBadge(x, h)}</div>
+                <div class="sub">${x.cmd ? `<span class="mono">${esc(trunc(x.cmd, 70))}</span>` : (x.last ? '最近交互 ' + ago(new Date(x.last).toISOString()) : '还没有交互')}${x.source ? ' · 来源 ' + esc(x.source) : ''}</div>
+              </div>
+              ${hostSpark(h.name)}
+              <span class="note">${x.running ? x.running + ' 运行中' : (x.events ? x.events + ' 事件' : '')}</span>
+              <div class="row-actions">
+                <button class="text" data-act="host-terminal" data-id="${h.id}">终端</button>
+                <button class="text" data-act="host-check" data-id="${h.id}">检查</button>
+              </div>
+            </div>`;
+          }).join('') : emptyState('⌁', '还没有可路由的服务器', '添加服务器后，网页、CLI、AI 与 MCP 的每一次交互都会在这里实时显示。', '<button class="text primary" data-act="host-add">添加服务器</button>')}
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">实时事件</span><span class="spacer"></span><span class="note">最近 ${evs.length} 条</span></div>
+        <div class="list">
+          ${evs.length ? evs.map((ev) => `<div class="call">
+            <span class="time">${clock(ev.at)}</span>
+            <span class="agent">${esc(ev.host || '本机')}</span>
+            <span class="model">${esc(ev.cmd || ev.title)}</span>
+            <span class="spacer"></span>
+            <span class="result">${esc(ev.sub || ev.kind)}</span>
+          </div>`).join('') : emptyState('◌', '还没有交互', '连接服务器、执行命令或与 AI 对话，事件会实时出现在这里。')}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------- gateway
+  async function loadGateway() {
+    try { S.gateway = await api('/gateway'); }
+    catch (e) { toast('读取网关失败', e.message, 'err'); S.gateway = { calls: [] }; }
+  }
+  function viewGateway() {
+    const g = S.gateway || { calls: [] };
+    const base = g.url || (location.origin + '/v1');
+    const key = g.token || '';
+    const keyShown = S.gwKeyShown && key;
+    const calls = g.calls || [];
+    return `<div class="page-enter">
+      <div class="toolbar">
+        <span class="note">OpenAI 兼容接口 · 密钥与脱敏都在本机</span>
+        <span class="spacer"></span>
+        <button class="text" data-act="gw-refresh">刷新</button>
+        <button class="text action" data-act="gw-clear">清空调用记录</button>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">本地网关</span><span class="spacer"></span>${g.configured ? '<span class="status-line online"><span class="dot"></span>运行中</span>' : '<span class="pm-chip bad">未配置模型</span>'}</div>
+        <div class="list gwcard">
+          <div class="row gw">
+            <span class="ic">${ic('gateway', 20)}</span>
+            <div class="gw-main">
+              <div class="gw-name">assh gateway <span class="pm-chip ${g.configured ? 'up' : 'bad'}">${g.configured ? 'ready' : 'setup'}</span></div>
+              <div class="gw-sub">任意 OpenAI 兼容客户端都能连到这里；请求先在本机脱敏，再发往 ${esc(g.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容')} 提供商。</div>
+            </div>
+            <code class="gw-url">${esc(base)}</code>
+            <button class="text" data-act="copy" data-copy="${esc(base)}">复制</button>
           </div>
+          <div class="row gw">
+            <span class="ic">${ic('shield', 18)}</span>
+            <div class="gw-main">
+              <div class="gw-name">本地回环</div>
+              <div class="gw-sub">只监听这台机器；局域网与公网无法直接访问。密钥不会写入请求日志。</div>
+            </div>
+            <span class="pm-chip soft">127.0.0.1</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">连接</span><span class="spacer"></span><span class="note">把下面两行填进客户端的 Base URL 与 API Key</span></div>
+        <div class="list connect">
+          <div class="row"><span class="k">Base URL</span><div class="v"><code>${esc(base)}</code><span class="spacer"></span><button class="text" data-act="copy" data-copy="${esc(base)}">复制</button></div></div>
+          <div class="row"><span class="k">API Key</span><div class="v"><code>${key ? (keyShown ? esc(key) : '••••••••••••••••') : '无需密钥（未启用鉴权）'}</code><span class="spacer"></span>
+            ${key ? `<button class="text" data-act="gw-key-toggle">${keyShown ? '隐藏' : '显示'}</button><button class="text" data-act="copy" data-copy="${esc(key)}">复制</button>` : ''}
+          </div></div>
+          <div class="row"><span class="k">协议</span><div class="v"><span class="pm-chip">OpenAI chat/completions</span><span class="pm-chip soft">stream 可选</span></div></div>
+          <div class="row"><span class="k">模型</span><div class="v"><code>${esc(g.model || '未配置')}</code><span class="spacer"></span><a class="text" href="#settings">修改</a></div></div>
+          <p class="usage-note" style="padding:0 12px 11px">示例：<code>curl ${esc(base)}/chat/completions -H "Authorization: Bearer $ASSH_KEY" -H "Content-Type: application/json" -d '{"model":"${esc(g.model || 'model')}","messages":[{"role":"user","content":"你好"}]}'</code></p>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">模型</span><span class="spacer"></span><span class="note">来自设置中的提供商</span></div>
+        <div class="list">
+          ${g.configured ? `<div class="row model"><span class="ic">${ic('ai', 17)}</span><div class="who"><div class="name">${esc(g.model)}</div><div class="sub">${esc(g.protocol === 'anthropic' ? 'Anthropic Messages' : 'OpenAI 兼容')}${g.keySet ? ' · 密钥已保存' : ' · 未保存密钥'}</div></div><span class="pm-chip up">default</span></div>` :
+            emptyState('✳', '还没有模型', '先在设置里填写协议、接口地址、模型与 API Key。', '<a class="text primary" href="#settings">打开设置</a>')}
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">最近调用</span><span class="spacer"></span><span class="note">${calls.length ? calls.length + ' 条' : '等待客户端连接'}</span></div>
+        <div class="list">
+          ${calls.length ? calls.map((c) => `<div class="call">
+            <span class="time">${clock(c.at)}</span>
+            <span class="agent">${esc(c.agent || '客户端')}</span>
+            <span class="model">${esc(c.model)}</span>
+            <span class="msk-kinds">${(c.kinds || []).map((k) => `<span class="msk-kind hit">${esc(k)}</span>`).join('')}${c.masked ? `<span class="msk-kind hit">×${c.masked}</span>` : ''}</span>
+            <span class="spacer"></span>
+            <span class="result">${c.status === 'success' ? '<span style="color:var(--green)">✓</span>' : '<span style="color:var(--red)">✕</span>'} ${c.in + c.out} tok · ${c.ms}ms</span>
+          </div>`).join('') : emptyState('⌁', '还没有调用', '把 Base URL 与 API Key 填进任意 OpenAI 兼容客户端，调用记录会实时出现在这里。')}
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">设置</span></div>
+        <div class="list">
+          <div class="row click" data-act="gw-settings"><span class="ic">${ic('ai', 18)}</span><div class="who"><div class="name">使用自己的模型</div><div class="sub">协议、接口地址、模型、API Key 与系统提示词</div></div><span class="note">设置 →</span></div>
+          <div class="row"><span class="ic">${ic('shield', 18)}</span><div class="who"><div class="name">强制脱敏</div><div class="sub">网关请求始终经过本机脱敏引擎，模型回复中的占位符在返回前恢复。</div></div><span class="pm-chip up">始终开启</span></div>
         </div>
       </div>
     </div>`;
@@ -1499,10 +1894,10 @@
     const ai = S.state?.ai || {};
     const st = S.settings || {};
     const model = ai.model || '';
-    return `<div class="page-enter settings-grid">
-      <div style="display:flex;flex-direction:column;gap:14px">
-        <form class="card card-pad" data-form="ai">
-          <div class="section-head"><h2>AI 提供商</h2><span class="sub">OpenAI 兼容或 Anthropic Messages</span><span class="spacer"></span>${S.state?.aiConfigured ? '<span class="pill green"><span class="dot"></span>已配置</span>' : '<span class="pill amber">未配置</span>'}</div>
+    return `<div class="page-enter set-page">
+      <div class="row-head"><span class="label">AI 提供商</span><span class="spacer"></span>${S.state?.aiConfigured ? '<span class="status-line online"><span class="dot"></span>已配置</span>' : '<span class="pm-chip bad">未配置</span>'}<span class="note">OpenAI 兼容或 Anthropic Messages</span></div>
+      <form class="list" data-form="ai">
+        <div class="set-form">
           <div class="grid2">
             <div class="field"><label>协议</label><select class="select" name="protocol">
               <option value="openai" ${ai.protocol !== 'anthropic' ? 'selected' : ''}>OpenAI 兼容</option>
@@ -1514,62 +1909,61 @@
             <div class="field"><label>温度</label><input class="input" name="temperature" type="number" min="0" max="2" step="0.05" value="${ai.temperature ?? 0.2}"></div>
             <div class="field"><label>最大输出 tokens</label><input class="input" name="maxTokens" type="number" min="256" max="32768" step="128" value="${ai.maxTokens ?? 4096}"></div>
           </div>
-          <div class="field" style="margin-top:12px"><label>附加系统提示词</label><textarea class="textarea" name="systemPrompt" rows="3" placeholder="例如：所有生产环境变更前先检查备份。">${esc(ai.systemPrompt || '')}</textarea></div>
-          <div class="row" style="margin-top:14px"><span class="small faint">密钥加密保存在本机，接口只返回掩码提示。</span><span class="spacer"></span><button type="submit" class="btn primary">保存</button></div>
-        </form>
+          <div class="field"><label>附加系统提示词</label><textarea class="textarea" name="systemPrompt" rows="3" placeholder="例如：所有生产环境变更前先检查备份。">${esc(ai.systemPrompt || '')}</textarea></div>
+          <div class="row"><span class="note">密钥加密保存在本机，接口只返回掩码提示。</span><span class="spacer"></span><button type="submit" class="text primary">保存</button></div>
+        </div>
+      </form>
 
-        <form class="card card-pad" data-form="security">
-          <div class="section-head"><h2>安全与审批</h2></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">全局只读模式</div><div class="sr-desc">所有人（包括 AI）只能执行只读诊断命令，写操作一律拒绝。</div></div><label class="switch"><input type="checkbox" name="readOnlyAll" ${st.readOnlyAll ? 'checked' : ''}><i></i></label></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">启用脱敏</div><div class="sr-desc">AI 请求始终强制脱敏密钥与凭据，此项控制个人数据与自定义词。</div></div><label class="switch"><input type="checkbox" name="maskEnabled" ${st.maskEnabled !== false ? 'checked' : ''}><i></i></label></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">破坏性操作审批</div><div class="sr-desc">删除、重启、停止服务、清库等命令必须由人批准。</div></div><span class="pill green">始终开启</span></div>
-          <div class="setting-row"><div class="sr-main"><div class="sr-title">访问令牌</div><div class="sr-desc">${st.authRequired ? 'API 与网页需要本地 256 位令牌。' : '<span style="color:var(--red)">令牌已关闭，仅建议在本机回环地址使用。</span>'}</div></div><span class="pill ${st.authRequired ? 'green' : 'amber'}">${st.authRequired ? '已启用' : '已关闭'}</span></div>
-          <div class="row" style="margin-top:14px"><span class="spacer"></span><button type="submit" class="btn primary">保存</button></div>
-        </form>
+      <div class="row-head"><span class="label">安全与审批</span><span class="spacer"></span><span class="note">所有入口共用同一套策略</span></div>
+      <form class="list" data-form="security">
+        <div class="setting-row"><div class="sr-main"><div class="sr-title">全局只读模式</div><div class="sr-desc">所有人（包括 AI）只能执行只读诊断命令，写操作一律拒绝。</div></div><label class="switch"><input type="checkbox" name="readOnlyAll" ${st.readOnlyAll ? 'checked' : ''}><i></i></label></div>
+        <div class="setting-row"><div class="sr-main"><div class="sr-title">启用脱敏</div><div class="sr-desc">AI 请求始终强制脱敏密钥与凭据，此项控制个人数据与自定义词。</div></div><label class="switch"><input type="checkbox" name="maskEnabled" ${st.maskEnabled !== false ? 'checked' : ''}><i></i></label></div>
+        <div class="setting-row"><div class="sr-main"><div class="sr-title">破坏性操作审批</div><div class="sr-desc">删除、重启、停止服务、清库等命令必须由人批准。</div></div><span class="pm-chip up">始终开启</span></div>
+        <div class="setting-row"><div class="sr-main"><div class="sr-title">访问令牌</div><div class="sr-desc">${st.authRequired ? 'API 与网页需要本地 256 位令牌。' : '<span style="color:var(--red)">令牌已关闭，仅建议在本机回环地址使用。</span>'}</div></div><span class="pm-chip ${st.authRequired ? 'up' : 'bad'}">${st.authRequired ? '已启用' : '已关闭'}</span></div>
+        <div class="row"><span class="spacer"></span><button type="submit" class="text primary">保存</button></div>
+      </form>
 
-        <div class="card card-pad">
-          <div class="section-head"><h2>给 AI Agent 的接口</h2><span class="sub">CLI 与 MCP 共用同一套策略</span></div>
-          <div class="callout" style="margin-bottom:10px">MCP（stdio）：<span class="code-inline">assh mcp</span> · 工具：list_hosts / probe_host / run_command / read_file / list_dir / service_action / get_history</div>
-          <pre class="mask-preview" style="min-height:0;margin:0">{
+      <div class="set-grid">
+        <div class="section">
+          <div class="row-head"><span class="label">给 AI Agent 的接口</span><span class="spacer"></span><span class="note">CLI 与 MCP 共用同一套策略</span></div>
+          <div class="list">
+            <div class="row"><span class="ic">${ic('terminal', 18)}</span><div class="who"><div class="name">MCP（stdio）</div><div class="sub">assh mcp · list_hosts / probe_host / run_command / read_file / list_dir / service_action / get_history</div></div><button class="text" data-act="copy" data-copy="assh mcp">复制</button></div>
+            <div class="set-form"><pre class="mask-preview" style="min-height:0;margin:0">{
   "mcpServers": {
     "assh": { "command": "assh", "args": ["mcp"] }
   }
-}</pre>
-          <div class="divider"></div>
-          <div class="small muted">CLI 示例</div>
-          <pre class="mask-preview" style="min-height:0;margin:7px 0 0">assh host ls
+}</pre></div>
+            <div class="row"><span class="ic">${ic('gateway', 18)}</span><div class="who"><div class="name">本地网关</div><div class="sub">OpenAI 兼容端点，任意客户端都能调用</div></div><a class="text" href="#gateway">打开 →</a></div>
+            <div class="set-form"><pre class="mask-preview" style="min-height:0;margin:0">assh host ls
 assh run web1 "df -h"
-assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
-        </div>
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:14px">
-        <div class="card card-pad">
-          <div class="section-head"><h2>本机数据</h2></div>
-          <dl class="kv" style="gap:8px 14px">
-            <dt>版本</dt><dd>${esc(st.version || S.state?.server?.version || '')}</dd>
-            <dt>数据目录</dt><dd class="mono small" style="word-break:break-all">${esc(st.dataDir || '~/.assh')}</dd>
-            <dt>脱敏映射</dt><dd>${st.maskedCount ?? 0} 条</dd>
-            <dt>服务器</dt><dd>${S.state?.stats?.hosts ?? 0} 台</dd>
-            <dt>启动于</dt><dd>${S.state?.server?.started ? new Date(S.state.server.started).toLocaleString('zh-CN') : '—'}</dd>
-          </dl>
-          <div class="divider"></div>
-          <div class="row wrap">
-            <a class="btn sm" href="/api/export" download>导出数据（不含凭据）</a>
-            <button class="btn sm ghost" data-act="copy" data-copy="assh mcp">复制 MCP 命令</button>
+assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
           </div>
         </div>
-        <div class="card card-pad">
-          <div class="section-head"><h2>快捷键</h2></div>
-          <dl class="kv">
-            <dt><span class="code-inline">⌘K</span></dt><dd>命令面板</dd>
-            <dt><span class="code-inline">⌘↵</span></dt><dd>在对话中发送</dd>
-            <dt><span class="code-inline">Esc</span></dt><dd>关闭弹层</dd>
-          </dl>
-        </div>
-        <div class="card card-pad">
-          <div class="section-head"><h2>关于</h2></div>
-          <p class="small muted" style="margin:0">assh 是本地优先的 SSH 运维台。凭据只留在本机，浏览器与 AI 都拿不到明文；所有命令都先经过风险分类与脱敏。界面与动效致敬 magpie（MIT）。</p>
+
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="section">
+            <div class="row-head"><span class="label">本机数据</span></div>
+            <div class="list">
+              <div class="row"><div class="who"><div class="name">版本</div></div><span class="note">${esc(st.version || S.state?.server?.version || '')}</span></div>
+              <div class="row"><div class="who"><div class="name">数据目录</div><div class="sub mono">${esc(st.dataDir || '~/.assh')}</div></div></div>
+              <div class="row"><div class="who"><div class="name">脱敏映射</div></div><span class="note">${st.maskedCount ?? 0} 条</span></div>
+              <div class="row"><div class="who"><div class="name">服务器</div></div><span class="note">${S.state?.stats?.hosts ?? 0} 台</span></div>
+              <div class="row"><div class="who"><div class="name">启动于</div></div><span class="note">${S.state?.server?.started ? new Date(S.state.server.started).toLocaleString('zh-CN') : '—'}</span></div>
+              <div class="row"><a class="text action" href="/api/export" download>导出数据（不含凭据）</a><span class="spacer"></span><button class="text" data-act="copy" data-copy="assh mcp">复制 MCP 命令</button></div>
+            </div>
+          </div>
+          <div class="section">
+            <div class="row-head"><span class="label">快捷键</span></div>
+            <div class="list">
+              <div class="row"><div class="who"><div class="name">命令面板</div></div><span class="kbd">⌘K</span></div>
+              <div class="row"><div class="who"><div class="name">在对话中发送</div></div><span class="kbd">⌘↵</span></div>
+              <div class="row"><div class="who"><div class="name">关闭弹层</div></div><span class="kbd">Esc</span></div>
+            </div>
+          </div>
+          <div class="section">
+            <div class="row-head"><span class="label">关于</span></div>
+            <div class="list"><div class="set-note">assh 是本地优先的 SSH 运维台。凭据只留在本机，浏览器与 AI 都拿不到明文；所有命令都先经过风险分类与脱敏。界面与动效致敬 magpie（MIT）。</div></div>
+          </div>
         </div>
       </div>
     </div>`;
@@ -1759,6 +2153,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     'nav-hosts': () => navigate('hosts'),
     'nav-history': () => navigate('history'),
     refresh: async () => { await refreshState(false); render(); },
+    'routing-refresh': async () => { await refreshState(false); render(); },
     'host-add': () => openHostForm(),
     'host-edit': (el) => openHostForm(hostById(el.dataset.id)),
     'host-detail': (el) => openDrawer(el.dataset.id),
@@ -1925,6 +2320,17 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     'recipe-run': (el) => openRecipe(el.dataset.name, el.dataset.command),
     'plugin-tool': (el) => openPluginTool(el.dataset.id, el.dataset.tool, el.dataset.plugin),
     'mask-preview': previewMasking,
+    'mask-demo': (el) => { S.maskOpen = S.maskOpen === el.dataset.id ? '' : el.dataset.id; render(); },
+    'mask-open': (el) => { S.maskSel = (S.maskLog || []).find((x) => x.id === el.dataset.id) || null; render(); },
+    'mask-close': () => { S.maskSel = null; render(); },
+    'gw-refresh': async () => { await loadGateway(); render(); },
+    'gw-clear': async () => {
+      if (!await confirmModal('清空调用记录', '只清空网关的最近调用列表，不会删除对话或命令历史。', '清空', false)) return;
+      try { await api('/gateway/clear', { method: 'POST', body: {} }); await loadGateway(); render(); toast('已清空', '', 'ok'); }
+      catch (e) { toast('清空失败', e.message, 'err'); }
+    },
+    'gw-key-toggle': () => { S.gwKeyShown = !S.gwKeyShown; render(); },
+    'gw-settings': () => navigate('settings'),
     'approval-ok': (el) => decideApproval(el.dataset.id, true),
     'approval-deny': (el) => decideApproval(el.dataset.id, false),
     'palette-item': (el) => runPaletteItem(Number(el.dataset.idx)),
@@ -1974,6 +2380,8 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
         if (S.chat.id && !S.chat.sessionLoaded) await loadChat();
       } else if (page === 'plugins') {
         if (!S.plugins) await loadPlugins();
+      } else if (page === 'gateway') {
+        await loadGateway();
       } else if (page === 'masking') {
         if (!S.masking) await loadMasking();
       } else if (page === 'settings') {
@@ -1988,8 +2396,21 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     if (page === 'terminal' && arg && !term) setTimeout(() => mountTerminal(arg), 30);
   }
 
+  function moveNavHl() {
+    const nav = $('#nav');
+    const hl = $('#navHl');
+    if (!nav || !hl) return;
+    const on = $('.nav-item.on', nav);
+    if (!on) { nav.classList.add('hl-off'); nav.classList.remove('hl-on'); return; }
+    nav.classList.remove('hl-off');
+    nav.classList.add('hl-on');
+    hl.style.transform = 'translateY(' + on.offsetTop + 'px)';
+    hl.style.height = on.offsetHeight + 'px';
+  }
+
   function syncNav() {
     $$('#nav .nav-item').forEach((b) => b.classList.toggle('on', b.dataset.page === S.page));
+    requestAnimationFrame(moveNavHl);
     const meta = PAGES[S.page] || PAGES.overview;
     $('#pageTitle').textContent = meta.title;
     $('#pageSub').textContent = meta.sub;
@@ -2005,10 +2426,12 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
   const VIEWS = {
     overview: viewOverview,
     hosts: viewHosts,
+    routing: viewRouting,
     terminal: viewTerminal,
     history: viewHistory,
     chat: viewChat,
     insights: viewInsights,
+    gateway: viewGateway,
     plugins: viewPlugins,
     masking: viewMasking,
     settings: viewSettings,
@@ -2189,6 +2612,12 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
       } else if (t.id === 'paletteInput') {
         S.palette.idx = 0;
         renderPalette(t.value);
+      } else if (t.id === 'pluginFind') {
+        S.pluginQuery = t.value;
+        const pos = t.selectionStart || t.value.length;
+        render();
+        const n = $('#pluginFind');
+        if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (_) {} }
       }
     });
 
@@ -2222,7 +2651,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
 
     $('#themeBtn')?.addEventListener('click', () => { window.asshTheme?.toggle(); syncThemeButton(); });
     $('#brandLogo')?.addEventListener('mouseenter', wagLogo);
-    $('#nav')?.addEventListener('click', (e) => {
+    $('#sidebar')?.addEventListener('click', (e) => {
       const b = e.target.closest('.nav-item[data-page]');
       if (!b) return;
       document.body.classList.remove('menu');
@@ -2235,6 +2664,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     $('#activityClose')?.addEventListener('click', () => setActivity(false));
     $('#palette')?.addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
     window.addEventListener('hashchange', route);
+    window.addEventListener('resize', () => requestAnimationFrame(moveNavHl));
     window.addEventListener('beforeunload', () => disposeTerminal());
   }
 
@@ -2251,8 +2681,9 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     setActivity(savedActivity == null ? wide : savedActivity === '1');
     connectEvents();
     await refreshState(false);
-    // Prefetch chat sessions quietly so the sidebar is warm.
+    // Prefetch chat sessions and gateway status quietly so pages are warm.
     loadSessions();
+    loadGateway();
     await route();
     if (!(S.state?.hosts || []).length && S.page === 'overview') {
       // First run: open the add-host sheet once, so the tool never feels empty.
