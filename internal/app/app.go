@@ -50,13 +50,17 @@ func Open(p config.Paths) (*App, error) {
 		db.Close()
 		return nil, err
 	}
+	// Masking options live in settings. Apply the enabled switch even when the
+	// options blob is absent (it may have been changed from the security page).
+	o := redact.DefaultOptions()
 	if raw := db.Setting("mask.options"); strings.TrimSpace(raw) != "" {
-		var o redact.Options
-		if json.Unmarshal([]byte(raw), &o) == nil {
-			o.Enabled = db.Setting("mask.enabled") != "false"
-			_ = r.SetOptions(o)
+		var saved redact.Options
+		if json.Unmarshal([]byte(raw), &saved) == nil {
+			o = saved
 		}
 	}
+	o.Enabled = db.Setting("mask.enabled") != "false"
+	_ = r.SetOptions(o)
 	mgr := sshmgr.New(db, v, r)
 	// Credentials on file are remembered up front so even a shell command
 	// printed by the AI is masked before it leaves the machine.

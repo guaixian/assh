@@ -69,6 +69,11 @@ CREATE INDEX IF NOT EXISTS audit_time ON audit(at DESC);
 CREATE TABLE IF NOT EXISTS redactions (
   placeholder TEXT PRIMARY KEY, enc_value TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mask_events (
+  id TEXT PRIMARY KEY, at TEXT NOT NULL, route TEXT DEFAULT '', model TEXT DEFAULT '',
+  count INTEGER DEFAULT 0, kinds TEXT DEFAULT '[]', hits TEXT DEFAULT '[]', sample TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS mask_events_time ON mask_events(at DESC);
 CREATE TABLE IF NOT EXISTS plugins (
   id TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, settings TEXT DEFAULT '{}', updated_at TEXT NOT NULL
 );
@@ -506,6 +511,56 @@ func (s *Store) RedactionCount() int {
 func (s *Store) ClearRedactions() error {
 	_, err := s.db.Exec(`DELETE FROM redactions`)
 	return err
+}
+
+// --- masking history ---
+
+// SaveMaskEvent stores one masked-request record and keeps the history
+// bounded to the last 90 days (and at most 2000 rows).
+func (s *Store) SaveMaskEvent(ev MaskEvent) error {
+	kinds, _ := json.Marshal(ev.Kinds)
+	hits, _ := json.Marshal(ev.Hits)
+	if len(ev.Kinds) == 0 {
+		kinds = []byte("[]")
+	}
+	if len(ev.Hits) == 0 {
+		hits = []byte("[]")
+	}
+	_, err := s.db.Exec(`INSERT INTO mask_events(id,at,route,model,count,kinds,hits,sample) VALUES(?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO NOTHING`, ev.ID, ts(ev.At), ev.Route, ev.Model, ev.Count, string(kinds), string(hits), ev.Sample)
+	if err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`DELETE FROM mask_events WHERE at < ?`, ts(now().AddDate(0, 0, -90)))
+	_, _ = s.db.Exec(`DELETE FROM mask_events WHERE id NOT IN (SELECT id FROM mask_events ORDER BY at DESC LIMIT 2000)`)
+	return nil
+}
+
+// MaskEvents returns the newest masking records first.
+func (s *Store) MaskEvents(limit int) ([]MaskEvent, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 120
+	}
+	rows, err := s.db.Query(`SELECT id,at,route,model,count,kinds,hits,sample FROM mask_events ORDER BY at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MaskEvent{}
+	for rows.Next() {
+		var (
+			ev                  MaskEvent
+			at, kinds, hits, sa string
+		)
+		if err := rows.Scan(&ev.ID, &at, &ev.Route, &ev.Model, &ev.Count, &kinds, &hits, &sa); err != nil {
+			return nil, err
+		}
+		ev.At, ev.Sample = parseTime(at), sa
+		_ = json.Unmarshal([]byte(kinds), &ev.Kinds)
+		_ = json.Unmarshal([]byte(hits), &ev.Hits)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
 }
 
 // --- plugins ---

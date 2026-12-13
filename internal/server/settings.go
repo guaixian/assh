@@ -97,6 +97,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		o := s.Redact.Options()
 		o.Enabled = *in.MaskEnabled
 		_ = s.Redact.SetOptions(o)
+		if b, err := json.Marshal(o); err == nil {
+			m["mask.options"] = string(b)
+		}
 	}
 	if err := s.DB.SetSettings(m); err != nil {
 		writeErr(w, 500, err.Error())

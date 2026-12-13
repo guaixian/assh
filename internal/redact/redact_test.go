@@ -133,6 +133,54 @@ func TestPreviewDoesNotStore(t *testing.T) {
 	}
 }
 
+func TestCountSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	keyPath := filepath.Join(dir, "key")
+
+	db1, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := vault.Open(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e1, err := New(v1, db1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e1.Remember("PASSWORD", "SuperSecret-9842!")
+	if got := e1.Count(); got != 1 {
+		t.Fatalf("before restart count = %d, want 1", got)
+	}
+	if err := db1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	v2, err := vault.Open(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2, err := New(v2, db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e2.Count(); got != 1 {
+		t.Fatalf("after restart count = %d, want 1", got)
+	}
+	// The encrypted mapping is still usable for restoring a placeholder.
+	ph := "{{" + v2.Tag("PASSWORD", "SuperSecret-9842!") + "}}"
+	if got := e2.Restore("password is " + ph); !strings.Contains(got, "SuperSecret-9842!") {
+		t.Fatalf("restore after restart failed: %q", got)
+	}
+}
+
 func countRedactions(t *testing.T, db *store.Store) int {
 	t.Helper()
 	var n int

@@ -31,25 +31,25 @@ type Rule struct {
 }
 
 type Options struct {
-	Enabled     bool     `json:"enabled"`
-	Secrets     bool     `json:"secrets"`
-	Personal    bool     `json:"personal"`
-	Hostnames   bool     `json:"hostnames"`
-	Words       []string `json:"words"`
-	WordsAnyCase bool    `json:"wordsAnyCase"`
-	WordsWhole  bool     `json:"wordsWhole"`
-	Allow       []string `json:"allow"`
-	Rules       []Rule   `json:"rules"`
+	Enabled      bool     `json:"enabled"`
+	Secrets      bool     `json:"secrets"`
+	Personal     bool     `json:"personal"`
+	Hostnames    bool     `json:"hostnames"`
+	Words        []string `json:"words"`
+	WordsAnyCase bool     `json:"wordsAnyCase"`
+	WordsWhole   bool     `json:"wordsWhole"`
+	Allow        []string `json:"allow"`
+	Rules        []Rule   `json:"rules"`
 }
 
 func DefaultOptions() Options {
 	return Options{
-		Enabled:  true,
-		Secrets:  true,
-		Personal: true,
-		Hostnames: false,
+		Enabled:      true,
+		Secrets:      true,
+		Personal:     true,
+		Hostnames:    false,
 		WordsAnyCase: true,
-		WordsWhole:  false,
+		WordsWhole:   false,
 	}
 }
 
@@ -59,9 +59,9 @@ type Hit struct {
 }
 
 type Result struct {
-	Text   string `json:"text"`
-	Count  int    `json:"count"`
-	Hits   []Hit  `json:"hits"`
+	Text  string `json:"text"`
+	Count int    `json:"count"`
+	Hits  []Hit  `json:"hits"`
 	// Placeholders are the values actually swapped, never the values.
 	Placeholders []string `json:"placeholders"`
 }
@@ -500,11 +500,17 @@ func (e *Engine) HasPlaceholder(text string) bool {
 	return placeholderRE.MatchString(text)
 }
 
-// Count returns the number of distinct locally-held values.
+// Count returns the number of distinct locally-held values. It reads the
+// encrypted mapping table so the number survives a restart.
 func (e *Engine) Count() int {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return len(e.known)
+	db := e.db
+	known := len(e.known)
+	e.mu.RUnlock()
+	if db != nil {
+		return db.RedactionCount()
+	}
+	return known
 }
 
 func normalizeKind(k string) string {

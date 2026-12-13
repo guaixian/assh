@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/guaixian/assh/internal/redact"
+	"github.com/guaixian/assh/internal/store"
 	"github.com/guaixian/assh/internal/util"
 )
 
@@ -11,16 +12,7 @@ import (
 // provider actually saw (placeholders, never the real value) and the rule
 // names that matched, so the masking page can show what happened without
 // keeping secrets in memory or on disk.
-type maskEvent struct {
-	ID     string       `json:"id"`
-	At     time.Time    `json:"at"`
-	Route  string       `json:"route"`
-	Model  string       `json:"model"`
-	Count  int          `json:"count"`
-	Kinds  []string     `json:"kinds"`
-	Hits   []redact.Hit `json:"hits,omitempty"`
-	Sample string       `json:"sample,omitempty"`
-}
+type maskEvent = store.MaskEvent
 
 func kindsOf(hits []redact.Hit) []string {
 	seen := map[string]bool{}
@@ -47,9 +39,18 @@ func (s *Server) recordMask(route, model, sample string, count int, hits []redac
 	if count <= 0 {
 		return
 	}
-	ev := maskEvent{
+	hs := make([]store.MaskHit, 0, len(hits))
+	for _, h := range hits {
+		hs = append(hs, store.MaskHit{Kind: h.Kind, Count: h.Count})
+	}
+	ev := store.MaskEvent{
 		ID: util.ID("mask"), At: time.Now().UTC(), Route: route, Model: model,
-		Count: count, Kinds: kindsOf(hits), Hits: hits, Sample: clipRunes(sample, 1600),
+		Count: count, Kinds: kindsOf(hits), Hits: hs, Sample: clipRunes(sample, 1600),
+	}
+	if s.DB != nil {
+		if err := s.DB.SaveMaskEvent(ev); err != nil && s.Logf != nil {
+			s.Logf("save mask event: %v", err)
+		}
 	}
 	s.maskMu.Lock()
 	s.maskLog = append([]maskEvent{ev}, s.maskLog...)
@@ -61,7 +62,16 @@ func (s *Server) recordMask(route, model, sample string, count int, hits []redac
 }
 
 func (s *Server) maskEvents() []maskEvent {
+	// The database is the source of truth so records survive a restart; the
+	// in-memory copy is only a fallback when a write failed.
+	if s.DB != nil {
+		if evs, err := s.DB.MaskEvents(120); err == nil && len(evs) > 0 {
+			return evs
+		}
+	}
 	s.maskMu.Lock()
 	defer s.maskMu.Unlock()
-	return append([]maskEvent(nil), s.maskLog...)
+	out := make([]maskEvent, len(s.maskLog))
+	copy(out, s.maskLog)
+	return out
 }

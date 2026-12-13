@@ -113,6 +113,19 @@ type MaskHit struct {
 	Count int    `json:"count"`
 }
 
+// MaskEvent is one request whose text was masked before leaving the machine.
+// Only placeholders and rule names are kept, never the real values.
+type MaskEvent struct {
+	ID     string    `json:"id"`
+	At     time.Time `json:"at"`
+	Route  string    `json:"route"`
+	Model  string    `json:"model"`
+	Count  int       `json:"count"`
+	Kinds  []string  `json:"kinds"`
+	Hits   []MaskHit `json:"hits,omitempty"`
+	Sample string    `json:"sample,omitempty"`
+}
+
 type Snapshot struct {
 	Hosts      []HostView `json:"hosts"`
 	Stats      Stats      `json:"stats"`
