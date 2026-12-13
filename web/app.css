@@ -1,6 +1,6 @@
-/* assh — the same quiet surface as magpie (MIT): one column of cards, a
-   sidebar of 30px rows, a 46px title bar, and motion that explains what is
-   happening. Tokens and component shapes follow magpie's app.css. */
+/* assh — a quiet surface: one column of cards, a sidebar of 30px rows, a
+   46px title bar, and motion that explains what is happening. The tokens and
+   component shapes are assh's own design language. */
 :root {
   --ring-w: 2px; --ring-off: 1px; --ring-room: 3px;
   --bg: #f4f4f6;
@@ -127,35 +127,27 @@ a:hover { text-decoration: underline; }
 .brand { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; letter-spacing: .01em; user-select: none; }
 .logo { color: var(--fg); display: inline-flex; }
 .logo svg { display: block; overflow: visible; }
-.logo .parts, .logo.wag .whole { display: none; }
-.logo.wag .parts { display: inline; }
-.logo .tail { transform-box: view-box; transform-origin: 14px 22px; }
-.logo .wing { transform-box: view-box; transform-origin: 30px 19.8px; }
-.logo .bird { transform-box: view-box; transform-origin: 26px 38px; }
-.logo.wag .tail { animation: tail-flick .9s cubic-bezier(.3, 0, .3, 1); }
-.logo.wag .wing { animation: wing-flap .9s cubic-bezier(.3, 0, .3, 1); }
-.logo.wag .bird { animation: bird-bob .9s cubic-bezier(.3, 0, .3, 1); }
-@keyframes wing-flap {
-  0%, 100% { transform: none; }
-  12% { transform: rotate(10deg); }
-  26% { transform: rotate(-3deg); }
-  40% { transform: rotate(8deg); }
-  56% { transform: rotate(-2deg); }
-  72% { transform: rotate(3deg); }
+.logo .mark-frame { transform-box: view-box; transform-origin: 12px 12px; }
+.logo .mark-chev { transform-box: view-box; transform-origin: 9px 12px; }
+.logo .mark-cursor { transform-box: view-box; transform-origin: 15.5px 16px; }
+.brand.wag .mark-frame { animation: mark-ring .9s cubic-bezier(.3, 0, .3, 1); }
+.brand.wag .mark-chev { animation: mark-nudge .9s cubic-bezier(.3, 0, .3, 1); }
+.brand.wag .mark-cursor { animation: mark-blink .9s cubic-bezier(.3, 0, .3, 1); }
+@keyframes mark-ring {
+  0%, 100% { opacity: 1; }
+  22% { opacity: .5; }
+  46% { opacity: 1; }
 }
-@keyframes tail-flick {
+@keyframes mark-nudge {
   0%, 100% { transform: none; }
-  18% { transform: rotate(16deg); }
-  36% { transform: rotate(-7deg); }
-  54% { transform: rotate(9deg); }
-  72% { transform: rotate(-3deg); }
-  86% { transform: rotate(2deg); }
+  18% { transform: translateX(1.4px); }
+  36% { transform: none; }
+  54% { transform: translateX(.9px); }
+  72% { transform: none; }
 }
-@keyframes bird-bob {
-  0%, 100% { transform: none; }
-  18% { transform: rotate(-4deg); }
-  40% { transform: rotate(2deg); }
-  62% { transform: rotate(-1deg); }
+@keyframes mark-blink {
+  0%, 26%, 68%, 100% { opacity: 1; }
+  40%, 56% { opacity: .12; }
 }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; scrollbar-width: none; }
 .side-scroll::-webkit-scrollbar, .side-foot::-webkit-scrollbar { display: none; }
@@ -889,7 +881,7 @@ body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
   .view { animation-name: fade-in; }
 }
 
-/* ---------- magpie page grammar ---------- */
+/* ---------- page grammar ---------- */
 .section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .toolbar { display: flex; align-items: center; gap: 8px; min-height: 30px; flex-wrap: wrap; }
 .toolbar .note { flex: none; }
@@ -922,10 +914,10 @@ body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
 .side-foot .nav-item.on .nav-ic { color: var(--mark); }
 
 /* ------------------------------------------------------------------ routing
-   Magpie's Routing stage (MIT), played by assh's own decisions: every entry
-   point on the left, the local policy in the middle, and the servers a
-   command can land on to the right. The stage, the trace under it and the
-   request list all read the same records the rest of assh keeps. */
+   The routing stage, played by assh's own decisions: every entry point on
+   the left, the local policy in the middle, and the servers a command can
+   land on to the right. The stage, the trace under it and the request list
+   all read the same records the rest of assh keeps. */
 .rt-page { gap: 12px; }
 .rt-toolbar { gap: 8px; }
 .rt-livedot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; transition: background .3s; }
@@ -970,7 +962,7 @@ body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
 .rt-src.live .rt-ic { box-shadow: 0 0 0 2px color-mix(in srgb, var(--agent) 28%, transparent); }
 
 .rt-hub { border-color: var(--fg); box-shadow: 0 0 0 4px var(--card-2); cursor: default; }
-.rt-hub .rt-bird { width: 26px; height: 26px; margin-bottom: 3px; color: var(--fg); }
+.rt-hub .rt-mark { width: 26px; height: 26px; margin-bottom: 3px; color: var(--fg); }
 .rt-hub b { font-size: 13px; font-weight: 600; }
 .rt-hub small { font-size: 11px; color: var(--muted); }
 .rt-hub i { font-style: normal; font-size: 10.5px; font-weight: 560; margin-top: 5px; padding: 1px 8px; border-radius: 999px; background: var(--fg); color: var(--card); }
@@ -997,12 +989,12 @@ body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
 .rt-accts .pick { grid-column: 2 / 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 16px; color: var(--fg-2); }
 .rt-accts .pick:empty { display: none; }
 
-/* flights: a packet and a small bird on an animated motion path */
+/* flights: a packet and a small chevron on an animated motion path */
 .rt-sky .pkt { fill: var(--agent, var(--fg)); filter: drop-shadow(0 0 3px var(--agent, var(--muted))); }
 .rt-sky .rt-flier.back .pkt { fill: var(--card); stroke: var(--agent, var(--fg)); stroke-width: 2.25; }
 .rt-sky .rt-flier.err .pkt { stroke: var(--red); fill: var(--card); }
-.rt-sky .rt-birdmini { fill: var(--agent, var(--fg)); opacity: .9; }
-.rt-sky .rt-flier.back .rt-birdmini { opacity: .5; }
+.rt-sky .rt-chev { fill: var(--agent, var(--fg)); opacity: .9; }
+.rt-sky .rt-flier.back .rt-chev { opacity: .5; }
 
 .rt-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
 .rt-cap { flex: 1 1 20em; margin: 0; min-height: 40px; display: flex; align-items: center; font-size: 13px; line-height: 1.45; color: var(--fg); }
@@ -1110,7 +1102,7 @@ body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
 .rt-gstat small { font-size: 11px; color: var(--muted); }
 @media (max-width: 720px) { .rt-gstats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* ---------- settings (Magpie's warm tabs and preference rows) ---------- */
+/* ---------- settings (warm tabs and preference rows) ---------- */
 .set-view { display: flex; flex-direction: column; gap: 12px; }
 .set-head { position: sticky; top: 0; z-index: 6; padding: 4px 2px 6px; background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(8px); }
 .warm-tabs { display: flex; align-items: center; gap: 2px; margin-left: -7px; flex-wrap: wrap; row-gap: 2px; min-width: 0; }

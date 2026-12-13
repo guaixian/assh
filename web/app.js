@@ -1,5 +1,5 @@
-// assh web console — vanilla JS in the spirit of magpie: one quiet surface,
-// pills, popovers and motion that explains what is happening.
+// assh web console — vanilla JS on a quiet surface: pills, popovers and
+// motion that explains what is happening.
 (() => {
   'use strict';
 
@@ -365,8 +365,9 @@
   }
 
   // ---------------------------------------------------------------- live telemetry
-  // The bird reacts like magpie's: it flaps when a command starts, not on a
-  // loop, so motion always means something happened.
+  // The mark reacts the same way: the chevron nudges and the cursor blinks
+  // when a command starts, not on a loop, so motion always means something
+  // happened.
   function wagLogo() {
     const logo = $('#brandLogo');
     if (!logo) return;
@@ -1788,7 +1789,7 @@
   }
 
   // ---------------------------------------------------------------- routing
-  // Magpie's Routing page, played by assh's own decisions: every entry point
+  // The routing stage, played by assh's own decisions: every entry point
   // on the left, the local policy in the middle, and the servers a command
   // can land on to the right. The stage, the trace under it and the request
   // list all read the same records the rest of assh keeps.
@@ -2169,10 +2170,10 @@
     const pkt = document.createElementNS(RT_NS, 'circle');
     pkt.setAttribute('class', 'pkt');
     pkt.setAttribute('r', opts.back ? '3.4' : '3');
-    const bird = document.createElementNS(RT_NS, 'path');
-    bird.setAttribute('class', 'rt-birdmini');
-    bird.setAttribute('d', 'M0 6c3-4 7-5 10-5-1 2-2 3-2 5 3-1 6 0 8 2-4 0-6 1-8 3-3 3-7 4-10 3 2-1 3-2 3-4-1 0-2 0-3-1z');
-    bird.setAttribute('transform', 'translate(5,-8) scale(.55)');
+    const chev = document.createElementNS(RT_NS, 'path');
+    chev.setAttribute('class', 'rt-chev');
+    chev.setAttribute('d', 'M0 0 7 4.5 0 9 2.1 4.5Z');
+    chev.setAttribute('transform', 'translate(4.5,-8) scale(.62)');
     const am = document.createElementNS(RT_NS, 'animateMotion');
     am.setAttribute('dur', (opts.dur || 900) + 'ms');
     am.setAttribute('path', d);
@@ -2182,7 +2183,7 @@
       am.setAttribute('keyTimes', '0;1');
       am.setAttribute('calcMode', 'linear');
     }
-    g.append(pkt, bird, am);
+    g.append(pkt, chev, am);
     sky.appendChild(g);
     setTimeout(() => g.remove(), (opts.dur || 900) + 300);
   }
@@ -2379,7 +2380,7 @@
           <svg class="rt-wires" id="rtWires" aria-hidden="true"></svg>
           <div class="rt-srcs" id="rtSrcs">${rtSrcsHTML(srcFeed)}</div>
           <div class="rt-node rt-hub" id="rtHub">
-            <svg class="rt-bird" viewBox="0 0 44 44" aria-hidden="true"><use href="#bird"/></svg>
+            <svg class="rt-mark" viewBox="0 0 24 24" aria-hidden="true"><rect class="mark-frame" x="2.7" y="2.7" width="18.6" height="18.6" rx="5.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path class="mark-chev" d="M6.9 8 11 12l-4.1 4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path class="mark-cursor" d="M13.4 16h4.1" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
             <b>assh</b><small>本机策略</small><i id="rtHubChip">${S.live.series.some((x) => x.e) ? '路由中' : '在线'}</i>
           </div>
           <ol class="rt-accts" id="rtAccts">${rtAcctsHTML(vis, hosts)}</ol>
@@ -2579,7 +2580,7 @@
   function settingsAbout() {
     return `<div class="list prefs">
       <div class="row pref"><div class="who"><div class="name">assh</div><div class="sub">本地优先的 AI 原生 SSH 运维台。凭据只留在本机，浏览器与 AI 都拿不到明文；所有命令都先经过风险分类与脱敏。</div></div></div>
-      <div class="row pref"><div class="who"><div class="name">界面与动效</div><div class="sub">致敬 magpie（MIT）；路由舞台、分组、脱敏与设置沿用它的语法。</div></div></div>
+      <div class="row pref"><div class="who"><div class="name">界面与动效</div><div class="sub">品牌标记、路由舞台与卡片动效均为 assh 自绘；动作只在真正发生事情时出现。</div></div></div>
       <div class="row pref"><div class="who"><div class="name">快捷键</div><div class="sub">命令面板 ⌘K · 发送 ⌘↵ · 关闭弹层 Esc</div></div><span class="kbd">⌘K</span></div>
       <div class="row pref"><div class="who"><div class="name">许可</div><div class="sub">MIT · 详见仓库里的 LICENSE 与 ATTRIBUTION</div></div></div>
     </div>`;

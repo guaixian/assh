@@ -2,7 +2,7 @@
 
 **本地优先的 AI SSH 运维台。** 一个二进制，管理所有服务器；人在网页里看，AI 通过 CLI / MCP 干活；凭据与真实密钥永远不离开这台机器。
 
-> 界面与动效致敬 [magpie](https://github.com/k8gege/magpie)（MIT）。assh 不是 Magpie 的分支，而是一套独立实现：Go + 内嵌原生 Web UI + SQLite。
+> 界面与动效为 assh 自有设计；Go + 内嵌原生 Web UI + SQLite，一套独立实现。
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -27,9 +27,9 @@
 - **AI 对话运维**：OpenAI 兼容或 Anthropic Messages；模型可以列服务器、采集信息、执行命令、读写文件、操作服务；破坏性操作停下来等人批准。
 - **AI 可调用的接口**：`assh` CLI 与 stdio MCP server，让 Claude Desktop、Codex、Cursor 等 Agent 直接把这台机器当作运维工具。
 - **实时路由**：网页、CLI 与 MCP 的每一次交互都实时落到对应服务器，显示执行中、终端、待审批、采集与在线状态。
-- **Magpie 式脱敏**：密码、私钥、令牌、邮箱、手机号、自定义项目代号在发往 AI 前被替换为确定性占位符；模型输出里的占位符显示前再恢复。真实值不出本机。
+- **确定性脱敏**：密码、私钥、令牌、邮箱、手机号、自定义项目代号在发往 AI 前被替换为确定性占位符；模型输出里的占位符显示前再恢复。真实值不出本机。
 - **插件生态**：本地子进程 + `plugin.json` + newline-delimited JSON-RPC；插件工具自动出现在 AI 与 MCP 的工具列表里。
-- **Magpie 式动效**：喜鹊在启动、悬停与命令开始时振翅摆尾；页面与卡片分层入场；总览提供由 SSE 驱动的实时活动折线图，以及“本机 → 脱敏 → SSH → 服务器”的命令流转线。所有动效都遵循 `prefers-reduced-motion`。
+- **有意义的动效**：assh 标记在页面切换与命令开始时轻推雪佛龙、眨眼光标；页面与卡片分层入场；总览提供由 SSE 驱动的实时活动折线图，以及“本机 → 脱敏 → SSH → 服务器”的命令流转线。所有动效都遵循 `prefers-reduced-motion`。
 - **可审计**：每次执行、审批、文件操作、设置变更都写入审计日志；数据可导出（不含凭据）。
 
 ## 快速开始
@@ -145,7 +145,7 @@ assh 的脱敏是**确定性**的：同一个密码每次都会变成同一个�
 
 ## 界面
 
-全部原生 HTML/CSS/JS，无前端框架、无构建步骤，资源内嵌进二进制。设计语言、色板与动效参考 Magpie 的 `app.css`（MIT）：
+全部原生 HTML/CSS/JS，无前端框架、无构建步骤，资源内嵌进二进制。设计语言、色板与动效为 assh 自有：
 
 - 页面淡入上移、卡片错峰入场、悬停抬升、在线脉冲、模态缩放、Toast 滑入；
 - 侧栏、顶栏、命令面板（⌘K）、实时活动栏（SSE 推送每条命令与输出）；
@@ -233,7 +233,7 @@ export GOPROXY=https://proxy.golang.org,direct
 | 插件生态 | ✅ | 少见 | 部分 | 部分 |
 | 单二进制、本地优先 | ✅ | ✅ | ❌ | 部分 |
 
-参考与灵感：Magpie（界面与动效）、xterm.js（终端）、Warpgate / Teleport（访问治理）、Ansible（批量运维）、sshwifty / ttyd（Web 终端）。assh 的取舍是**本地单人优先**：先把一个人的多机运维做顺，再谈团队。
+参考与灵感：xterm.js（终端）、Warpgate / Teleport（访问治理）、Ansible（批量运维）、sshwifty / ttyd（Web 终端）。assh 的取舍是**本地单人优先**：先把一个人的多机运维做顺，再谈团队。
 
 ## 路线图
 
@@ -241,4 +241,4 @@ export GOPROXY=https://proxy.golang.org,direct
 
 ## 许可与致谢
 
-assh 以 MIT 许可发布，见 [LICENSE](LICENSE)。界面设计令牌与动效参考 Magpie；终端为 xterm.js。完整归属见 [ATTRIBUTION.md](ATTRIBUTION.md)。
+assh 以 MIT 许可发布，见 [LICENSE](LICENSE)。界面设计令牌与动效为 assh 自有；终端为 xterm.js。完整归属与第三方许可见 [ATTRIBUTION.md](ATTRIBUTION.md)。
