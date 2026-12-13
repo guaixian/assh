@@ -21,7 +21,16 @@ jobs:
           check-latest: true
       - run: go vet ./...
       - run: go test ./...
-      - run: go build -trimpath ./cmd/assh
+      - name: Build (report link errors as annotations)
+        shell: bash
+        run: |
+          set -o pipefail
+          if go build -trimpath ./cmd/assh 2>&1 | tee /tmp/assh-build.log; then
+            exit 0
+          fi
+          msg="$(go version) :: $(tail -c 800 /tmp/assh-build.log | tr '\n' ' ')"
+          echo "::error title=go build failed::$msg"
+          exit 1
 
   desktop:
     name: Desktop manifest
