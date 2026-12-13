@@ -119,7 +119,9 @@
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-back" data-backdrop><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
     const back = $('[data-backdrop]', root);
-    back.addEventListener('mousedown', (e) => { if (e.target === back) closeModal(); });
+    const dismiss = (e) => { if (e.target === back) closeModal(); };
+    back.addEventListener('pointerdown', dismiss);
+    back.addEventListener('click', dismiss);
     const input = root.querySelector('input, textarea, select');
     if (input) setTimeout(() => input.focus(), 30);
     return root.querySelector('.modal');
@@ -492,7 +494,7 @@
           <button class="btn primary" data-act="quick-run" ${hosts.length ? '' : 'disabled'}>执行</button>
         </div>
         ${S.quick.output || S.quick.runId ? `<div class="card" style="margin-top:9px;overflow:hidden">
-          <div class="row" style="padding:8px 12px;border-bottom:1px solid var(--line-2)"><span class="small faint">实时输出</span><span id="quickStatus">${S.quick.status ? runStatus(S.quick.status, 0) : ''}</span><span class="spacer"></span><button class="btn sm ghost" data-act="quick-clear">清空</button></div>
+          <div class="row" style="padding:8px 12px;border-bottom:1px solid var(--line-2)"><span class="small faint">实时输出</span><span id="quickStatus">${S.quick.status ? runStatus(S.quick.status, 0) : ''}</span><span class="spacer"></span><button class="btn sm ghost" data-act="quick-clear" title="关闭输出">✕ 关闭</button></div>
           <pre id="quickOut" class="out-block" style="border-radius:0;max-height:260px">${esc(S.quick.output || '')}</pre>
         </div>` : ''}
       </div>
@@ -842,6 +844,7 @@
           </select>
           <button class="btn sm primary" data-act="term-connect">连接</button>
           <button class="btn sm" data-act="term-disconnect">断开</button>
+          <button class="btn sm ghost" data-act="term-close">关闭</button>
           <span class="term-status" id="termStatus"><span class="dot" style="color:var(--muted)"></span>未连接</span>
         </div>
         <div class="term-wrap"><div id="termHost"></div></div>
@@ -1279,7 +1282,7 @@
   function openRecipe(name, command) {
     const hosts = S.state?.hosts || [];
     openModal(`
-      <div class="modal-head"><div><h2>${esc(name)}</h2><div class="sub">在服务器上执行内置运维配方</div></div></div>
+      <div class="modal-head"><div><h2>${esc(name)}</h2><div class="sub">在服务器上执行内置运维配方</div></div><span class="spacer"></span><button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
       <form data-form="recipe" data-command="${esc(command)}">
         <div class="modal-body">
           <div class="field"><label>目标服务器</label><select class="select" name="hostId">${hosts.map((h) => `<option value="${h.id}">${esc(h.name)} · ${esc(h.addr)}</option>`).join('')}</select></div>
@@ -1429,12 +1432,12 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
   // ---------------------------------------------------------------- approvals
   function openApprovalModal(a) {
     openModal(`
-      <div class="modal-head"><div><h2>需要你的批准</h2><div class="sub">${esc(a.hostName || '')} · ${esc(a.actor || 'human')}</div></div><span class="spacer"></span>${riskBadge(a.risk)}</div>
+      <div class="modal-head"><div><h2>需要你的批准</h2><div class="sub">${esc(a.hostName || '')} · ${esc(a.actor || 'human')}</div></div><span class="spacer"></span>${riskBadge(a.risk)}<button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
       <div class="modal-body">
         <div class="callout ${a.risk === 'destructive' ? 'danger' : 'warn'}"><b>${esc(a.reason || '该命令可能修改服务器状态')}</b><br>AI 或浏览器发起的写操作会停在这里，直到你明确批准。</div>
         <div style="margin-top:12px" class="field"><label>将要执行的命令</label><pre class="out-block" style="max-height:200px">${esc(a.command)}</pre></div>
       </div>
-      <div class="modal-foot"><span class="spacer"></span><button class="btn" data-act="approval-deny" data-id="${a.id}">拒绝</button><button class="btn primary" data-act="approval-ok" data-id="${a.id}">批准并执行</button></div>`);
+      <div class="modal-foot"><button class="btn ghost" data-close>稍后处理</button><span class="spacer"></span><button class="btn" data-act="approval-deny" data-id="${a.id}">拒绝</button><button class="btn primary" data-act="approval-ok" data-id="${a.id}">批准并执行</button></div>`);
   }
   async function decideApproval(id, ok) {
     try {
@@ -1763,6 +1766,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     },
     'term-connect': () => { const id = $('#termHostSelect')?.value || S.terminalHost; mountTerminal(id); },
     'term-disconnect': () => { disposeTerminal(); const st = $('#termStatus'); if (st) st.innerHTML = '<span class="dot" style="color:var(--muted)"></span>已断开'; },
+    'term-close': () => { disposeTerminal(); navigate('hosts'); },
     'probe-all': probeAll,
     'probe-one': (el) => probeOne(el.dataset.id),
     'plugins-reload': async () => { await loadPlugins(); render(); },
@@ -1799,6 +1803,12 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
   async function route() {
     if (routing) return;
     routing = true;
+    // A page change is a context switch. Do not leave a drawer, dialog or
+    // palette floating above the new page: from the user's point of view that
+    // looks like a window that cannot be closed.
+    closePalette();
+    closeModal();
+    closeDrawer();
     const prevPage = S.page;
     const { page, arg } = parseHash();
     // xterm owns a detached DOM node; do not keep a dead terminal around when
