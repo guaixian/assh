@@ -255,6 +255,15 @@ jobs:
       - name: Package AppImage, deb and tar.gz
         working-directory: desktop
         run: npx electron-builder --linux AppImage deb tar.gz --${{ matrix.arch }} --publish never
+      - name: Normalize x64 artifact names
+        if: matrix.arch == 'x64'
+        working-directory: dist/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in *-linux-amd64.deb; do mv "$f" "${f%-amd64.deb}-x64.deb"; done
+          for f in *-linux-x86_64.AppImage; do mv "$f" "${f%-x86_64.AppImage}-x64.AppImage"; done
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-linux-${{ matrix.arch }}
@@ -276,6 +285,7 @@ jobs:
       - name: Replace an older release for this tag
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release delete "$TAG" --yes || true
       - name: Add SHA-256 checksums
