@@ -1782,6 +1782,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
     'approval-ok': (el) => decideApproval(el.dataset.id, true),
     'approval-deny': (el) => decideApproval(el.dataset.id, false),
     'palette-item': (el) => runPaletteItem(Number(el.dataset.idx)),
+    'palette-close': () => closePalette(),
   };
 
   // ---------------------------------------------------------------- routing
@@ -2078,7 +2079,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre>
       document.body.classList.remove('menu');
       navigate(b.dataset.page);
     });
-    $('#paletteBtn')?.addEventListener('click', openPalette);
+    $('#paletteBtn')?.addEventListener('click', () => { if (S.palette.open) closePalette(); else openPalette(); });
     $('#menuBtn')?.addEventListener('click', () => document.body.classList.toggle('menu'));
     $('#activityBtn')?.addEventListener('click', () => setActivity(!S.activityOpen));
     $('#activityBtnFoot')?.addEventListener('click', () => { setActivity(true); });
