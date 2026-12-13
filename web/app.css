@@ -117,7 +117,7 @@ a:hover { text-decoration: underline; }
 ::-webkit-scrollbar-button, ::-webkit-scrollbar-corner { display: none; background: transparent; }
 
 /* ---------- shell ---------- */
-.app { height: 100vh; height: 100dvh; padding-left: var(--side-w); display: flex; flex-direction: column; overflow: hidden; }
+.app { height: 100vh; height: 100dvh; padding-left: var(--side-w); display: flex; flex-direction: column; overflow: hidden; transition: padding-right .28s var(--ease); }
 .sidebar {
   position: fixed; left: 0; top: 0; bottom: 0; z-index: 30; width: var(--side-w);
   display: flex; flex-direction: column; background: var(--bg);
@@ -719,6 +719,11 @@ button.pm-chip:hover:not(:disabled) { background: var(--pill-hover); }
 /* ---------- activity rail ---------- */
 .activity { position: fixed; z-index: 90; top: 0; right: 0; bottom: 0; width: var(--act-w); max-width: 94vw; background: var(--card); border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; box-shadow: -12px 0 40px rgba(20, 22, 30, .12); transform: translateX(100%); opacity: 0; pointer-events: none; transition: transform .28s var(--ease), opacity .2s; }
 .activity.on { transform: none; opacity: 1; pointer-events: auto; }
+/* On a wide screen the rail is a column, not a lid over the work: give it
+   its own room so page controls on the right stay visible and clickable. */
+@media (min-width: 1101px) {
+  body.activity-open .app { padding-right: var(--act-w); }
+}
 .activity-head { display: flex; align-items: center; gap: 8px; padding: 12px 13px 10px; border-bottom: 1px solid var(--line-2); }
 .activity-title { font-size: 12.5px; font-weight: 600; }
 .activity-sub { font-size: 10.5px; color: var(--muted); margin-top: 1px; }

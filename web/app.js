@@ -342,6 +342,7 @@
     if (!el) return;
     el.classList.toggle('on', open);
     el.classList.toggle('off', !open);
+    document.body.classList.toggle('activity-open', open);
   }
 
   // ---------------------------------------------------------------- live telemetry
