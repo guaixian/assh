@@ -203,37 +203,75 @@
   }
 
   function noteLive(kind, data) {
+    if (!data) data = {};
+    // An approval decision carries no host, only the approval id. Resolve it
+    // against the hosts that were waiting on that id.
+    if (kind === 'approval_decided') {
+      for (const x of Object.values(S.hostLive)) {
+        if (x.approvals && data.id) x.approvals.delete(data.id);
+        x.state = liveState(x);
+      }
+      return;
+    }
     const name = data.hostName || data.host || '';
     if (!name) return;
-    const x = S.hostLive[name] || (S.hostLive[name] = { running: 0, last: 0, cmd: '', state: 'idle', events: 0, source: '', lastStatus: '' });
+    const x = S.hostLive[name] || (S.hostLive[name] = { running: 0, last: 0, cmd: '', state: 'idle', events: 0, source: '', lastStatus: '', approvals: new Set() });
     x.last = Date.now();
     x.events++;
     if (kind === 'run_start') {
       x.running++;
       x.cmd = data.command || '';
-      x.state = 'run';
       x.source = data.via || data.source || 'web';
     } else if (kind === 'run_end') {
       x.running = Math.max(0, x.running - 1);
-      x.state = x.running ? 'run' : 'idle';
       x.lastStatus = data.status || '';
       x.cmd = '';
     } else if (kind === 'terminal') {
-      x.state = data.state === 'open' ? 'terminal' : 'idle';
-      if (data.state === 'open') x.source = 'terminal';
+      x.termOpen = data.state === 'open';
+      if (x.termOpen) x.source = 'terminal';
     } else if (kind === 'host_probe') {
-      x.state = 'probe';
+      x.probeAt = Date.now();
       x.source = 'probe';
     } else if (kind === 'approval') {
-      x.state = 'approval';
+      if (data.id) x.approvals.add(data.id);
       x.source = data.actor || 'ai';
     }
+    x.state = liveState(x);
+  }
+  // A host's state is a priority, not a single last event: a command runs on
+  // top of an open terminal, a probe is a short pulse, and an approval waits
+  // until someone decides it.
+  function liveState(x) {
+    if (!x) return 'idle';
+    if (x.running) return 'run';
+    if (x.termOpen) return 'terminal';
+    if (x.approvals && x.approvals.size) return 'approval';
+    if (x.probeAt && Date.now() - x.probeAt < 5000) return 'probe';
+    return 'idle';
   }
   function rebuildHostLive() {
     S.hostLive = {};
     for (const ev of S.activity.slice().reverse()) {
-      noteLive(ev.kind, { host: ev.host, hostName: ev.host, command: ev.cmd, status: ev.status, via: ev.kind === 'run_start' ? 'web' : '' });
+      const data = { host: ev.host, hostName: ev.host, command: ev.cmd, status: ev.status, via: 'web' };
+      if (ev.kind === 'terminal') data.state = /已连接/.test(ev.title) ? 'open' : 'closed';
+      noteLive(ev.kind, data);
     }
+    syncApprovals();
+  }
+  // Keep each host's waiting approvals in step with the authoritative list,
+  // so a decision made in another tab clears the routing badge too.
+  function syncApprovals() {
+    const ids = new Set((S.approvals || []).map((a) => a.id));
+    for (const x of Object.values(S.hostLive)) {
+      if (!x.approvals) continue;
+      for (const id of [...x.approvals]) if (!ids.has(id)) x.approvals.delete(id);
+    }
+    for (const a of S.approvals || []) {
+      if (!a.hostName) continue;
+      const x = S.hostLive[a.hostName] || (S.hostLive[a.hostName] = { running: 0, last: 0, cmd: '', state: 'idle', events: 0, source: '', lastStatus: '', approvals: new Set() });
+      if (a.id) x.approvals.add(a.id);
+    }
+    for (const x of Object.values(S.hostLive)) x.state = liveState(x);
   }
 
   function pushActivity(kind, data) {
@@ -410,6 +448,7 @@
       const st = await api('/state');
       S.state = st;
       S.approvals = st.approvals || [];
+      syncApprovals();
       const hc = $('#navHostCount');
       if (hc) hc.textContent = String(st.stats?.hosts ?? 0);
       const activityCount = $('#activityCount');
@@ -481,6 +520,7 @@
       pushActivity('approval_decided', d);
       S.approvals = S.approvals.filter((a) => a.id !== d.id);
       refreshSoon();
+      if (S.page === 'routing') routeSoon();
     });
     on('hosts_changed', () => { pushActivity('hosts_changed', {}); refreshSoon(); });
     on('host_probe', (d) => {
@@ -1706,10 +1746,11 @@
     return `<span class="rt-spark" aria-hidden="true">${buckets.map((v) => `<i style="height:${v ? Math.max(3, (v / peak) * 18) : 2}px"></i>`).join('')}</span>`;
   }
   function liveBadge(x, h) {
-    if (x.state === 'run') return '<span class="status-line online"><span class="dot pulse"></span>执行中</span>';
-    if (x.state === 'terminal') return '<span class="status-line online"><span class="dot pulse"></span>终端</span>';
-    if (x.state === 'approval') return '<span class="status-line" style="color:var(--amber)"><span class="dot"></span>待审批</span>';
-    if (x.state === 'probe') return '<span class="status-line" style="color:var(--cyan)"><span class="dot"></span>采集中</span>';
+    const st = liveState(x);
+    if (st === 'run') return '<span class="status-line online"><span class="dot pulse"></span>执行中</span>';
+    if (st === 'terminal') return '<span class="status-line online"><span class="dot pulse"></span>终端</span>';
+    if (st === 'approval') return '<span class="status-line" style="color:var(--amber)"><span class="dot"></span>待审批</span>';
+    if (st === 'probe') return '<span class="status-line" style="color:var(--cyan)"><span class="dot"></span>已采集</span>';
     if (!isOnline(h)) return '<span class="status-line offline"><span class="dot"></span>离线</span>';
     return '<span class="status-line online"><span class="dot"></span>在线</span>';
   }
@@ -1717,8 +1758,8 @@
     const hosts = S.state?.hosts || [];
     const online = hosts.filter(isOnline).length;
     const running = hosts.reduce((n, h) => n + (S.hostLive[h.name]?.running || 0), 0);
-    const terminals = hosts.filter((h) => S.hostLive[h.name]?.state === 'terminal').length;
-    const approvals = hosts.filter((h) => S.hostLive[h.name]?.state === 'approval').length;
+    const terminals = hosts.filter((h) => liveState(S.hostLive[h.name]) === 'terminal').length;
+    const approvals = hosts.filter((h) => liveState(S.hostLive[h.name]) === 'approval').length;
     const evPerMin = S.live.series.reduce((n, x) => n + x.e, 0);
     const evs = S.activity.slice(0, 24);
     const bySource = { web: 0, cli: 0, ai: 0, mcp: 0 };
@@ -1750,7 +1791,7 @@
         <span class="rt-arrow">→</span>
         <div class="rt-col">
           <span class="rt-label">服务器</span>
-          ${hosts.length ? hosts.slice(0, 4).map((h) => `<span class="rt-node ${S.hostLive[h.name]?.state === 'run' || S.hostLive[h.name]?.state === 'terminal' ? 'hot' : ''}">${esc(h.name)}</span>`).join('') : '<span class="rt-node">还没有服务器</span>'}
+          ${hosts.length ? hosts.slice(0, 4).map((h) => `<span class="rt-node ${['run', 'terminal'].includes(liveState(S.hostLive[h.name])) ? 'hot' : ''}">${esc(h.name)}</span>`).join('') : '<span class="rt-node">还没有服务器</span>'}
           ${hosts.length > 4 ? `<span class="rt-node soft">+${hosts.length - 4}</span>` : ''}
         </div>
       </div>
