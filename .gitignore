@@ -2,6 +2,8 @@
 assh
 assh-bin
 /dist/
+desktop/node_modules/
+desktop/bin/
 *.db
 *.db-shm
 *.db-wal

@@ -1,0 +1,132 @@
+{
+  "name": "assh-desktop",
+  "productName": "assh",
+  "version": "0.1.0",
+  "description": "Local-first AI SSH operations console",
+  "main": "main.js",
+  "author": {
+    "name": "guaixian",
+    "email": "guaixian@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "private": true,
+  "homepage": "https://github.com/guaixian/assh",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/guaixian/assh.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.assh.desktop",
+    "productName": "assh",
+    "copyright": "Copyright © 2026 guaixian",
+    "asar": true,
+    "artifactName": "assh-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "main.js",
+      "package.json",
+      "build/icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "."
+      }
+    ],
+    "directories": {
+      "output": "../dist/desktop",
+      "buildResources": "build"
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "sign": false
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "assh"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Development",
+      "maintainer": "guaixian <guaixian@users.noreply.github.com>",
+      "synopsis": "Local-first AI SSH operations console",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    }
+  },
+  "allowScripts": {
+    "electron@45.7.0": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

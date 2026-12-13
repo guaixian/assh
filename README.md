@@ -32,9 +32,33 @@
 - **有意义的动效**：assh 标记在页面切换与命令开始时轻推雪佛龙、眨眼光标；页面与卡片分层入场；总览提供由 SSE 驱动的实时活动折线图，以及“本机 → 脱敏 → SSH → 服务器”的命令流转线。所有动效都遵循 `prefers-reduced-motion`。
 - **可审计**：每次执行、审批、文件操作、设置变更都写入审计日志；数据可导出（不含凭据）。
 
+## 下载与安装
+
+推送 `v*` 标签后，GitHub Actions 会构建全部平台并发布到 [Releases](https://github.com/guaixian/assh/releases)，附 `SHA256SUMS.txt`。
+
+**桌面版（Chromium 内核）**
+
+- macOS Intel / Apple Silicon：`assh-<version>-mac-x64.dmg`、`assh-<version>-mac-arm64.dmg`
+- Windows x64：`assh-<version>-win-x64.exe`（NSIS 安装包）；Windows arm64：`assh-<version>-win-arm64.zip`
+- Linux x64 / arm64：`assh-<version>-linux-x64.AppImage`、`.deb`、`.tar.gz`
+
+桌面版只是本地 Go 服务的 Chromium 外壳，数据目录、脱敏与审批逻辑和 CLI 完全相同。
+
+**CLI**
+
+归档命名为 `assh_<version>_<os>_<arch>.tar.gz`（Windows 为 `.zip`），内含 `assh`/`assh.exe`、README 与 LICENSE。覆盖：
+
+- Linux：amd64、arm64、armv7、386、ppc64le、s390x、riscv64、loong64
+- macOS：amd64、arm64
+- Windows：amd64、arm64、386
+- FreeBSD：amd64、arm64
+- OpenBSD：amd64、arm64
+
+安装包没有代码签名，macOS 首次打开需右键「打开」，Windows 需在 SmartScreen 中选择「仍要运行」，详见 [desktop/README.md](desktop/README.md)。NetBSD 与 FreeBSD 386 因 `modernc.org/sqlite` 上游暂不支持而未构建。
+
 ## 快速开始
 
-要求：Go 1.26+（本项目在 Go 1.27 上构建），Linux / macOS。
+要求：Go 1.26+（本项目在 Go 1.27 上构建），Linux / macOS / Windows。
 
 ```bash
 git clone https://github.com/guaixian/assh.git
@@ -220,6 +244,24 @@ export GOPROXY=https://proxy.golang.org,direct
 ```
 
 前端没有 package.json / 构建链。改完 `web/*` 后重新 `go build` 即可（`go:embed` 会打包）。
+
+桌面外壳在 `desktop/`，是启动同一个本地服务的 Chromium（Electron）窗口：
+
+```bash
+go build -o desktop/bin/assh ./cmd/assh
+cd desktop
+npm ci
+npm start
+```
+
+发布由标签触发，工作流会同时构建 CLI 与三端桌面安装包：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+更多打包与签名说明见 [desktop/README.md](desktop/README.md)。
 
 ## 与同类工具的定位
 
