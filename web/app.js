@@ -72,6 +72,7 @@
     activity: [],
     activityOpen: false,
     hostLive: {},
+    rt: { sel: '', pin: false, day: '', depth: 'all', group: '', source: '', hide: false, live: [], detail: {}, loading: {}, paths: {}, replay: null, replaySpeed: 1, bodies: false },
     live: { series: Array.from({ length: 60 }, () => ({ e: 0, c: 0 })), events: 0, cmds: 0, total: 0, seeded: false, timer: 0, wagTimer: 0, lastWag: 0 },
     palette: { open: false, idx: 0, items: [] },
     evRuns: new Map(),
@@ -83,6 +84,7 @@
     overview: { title: '总览', sub: '所有服务器，一处掌握' },
     hosts: { title: '服务器', sub: '连接、诊断与日常维护' },
     routing: { title: '路由', sub: '所有服务器的实时交互状态' },
+    groups: { title: '路由分组', sub: '按分组查看服务器与实时请求' },
     terminal: { title: '终端', sub: '真实 SSH 会话，输入即达' },
     history: { title: '命令历史', sub: '每一次执行的命令与输出' },
     chat: { title: '对话运维', sub: '用自然语言管理多台服务器' },
@@ -295,7 +297,7 @@
         S.activity.unshift(activityEvent('run_end', data));
       }
       renderActivity();
-      if (S.page === 'routing') routeSoon();
+      if (S.page === 'routing') rtLive('run_end', data);
       return;
     }
     const ev = activityEvent(kind, data);
@@ -304,7 +306,7 @@
     else S.activity.unshift(ev);
     if (S.activity.length > 120) S.activity.length = 120;
     renderActivity();
-    if (S.page === 'routing') routeSoon();
+    if (S.page === 'routing') rtLive(kind, data);
   }
 
   function renderActivity() {
@@ -458,6 +460,7 @@
         rebuildHostLive();
       }
       renderActivity();
+      if (S.page === 'routing' && soft) rtRefresh();
       if (S.page === 'overview' || S.page === 'hosts' || S.page === 'insights') {
         if (!soft) render();
       }
@@ -471,7 +474,7 @@
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
   }
   const refreshSoon = debounce(() => refreshState(true), 350);
-  const routeSoon = debounce(() => { if (S.page === 'routing') render(); }, 240);
+  const rtLogSoon = debounce(() => { if (S.page === 'routing') renderRoutingLog(); }, 180);
 
   // ---------------------------------------------------------------- SSE
   function connectEvents() {
@@ -496,6 +499,7 @@
     });
     on('run_output', (d) => {
       pushActivity('run_output', d);
+      if (S.page === 'routing' && S.rt.sel === d.runId) rtLogSoon();
       if (S.quick.runId === d.runId) {
         S.quick.output = (S.quick.output + (d.chunk || '')).slice(-60000);
         const out = $('#quickOut');
@@ -520,7 +524,7 @@
       pushActivity('approval_decided', d);
       S.approvals = S.approvals.filter((a) => a.id !== d.id);
       refreshSoon();
-      if (S.page === 'routing') routeSoon();
+      if (S.page === 'routing') rtRefresh();
     });
     on('hosts_changed', () => { pushActivity('hosts_changed', {}); refreshSoon(); });
     on('host_probe', (d) => {
@@ -579,6 +583,10 @@
       if (!S.gateway) S.gateway = { calls: [] };
       S.gateway.calls = [d, ...(S.gateway.calls || [])].slice(0, 40);
       if (S.page === 'gateway') render();
+      if (S.page === 'routing') {
+        if (!S.rt.pin) S.rt.sel = d.id;
+        rtRefresh();
+      }
     });
     window.__asshES = es;
   }
@@ -1733,111 +1741,623 @@
   }
 
   // ---------------------------------------------------------------- routing
-  function hostSpark(name) {
-    const buckets = Array(16).fill(0);
-    const now = Date.now();
-    for (const ev of S.activity) {
-      if (ev.host !== name) continue;
-      const age = (now - new Date(ev.at).getTime()) / 1000;
-      if (age < 0 || age > 64) continue;
-      buckets[15 - Math.floor(age / 4)]++;
-    }
-    const peak = Math.max(1, ...buckets);
-    return `<span class="rt-spark" aria-hidden="true">${buckets.map((v) => `<i style="height:${v ? Math.max(3, (v / peak) * 18) : 2}px"></i>`).join('')}</span>`;
+  // Magpie's Routing page, played by assh's own decisions: every entry point
+  // on the left, the local policy in the middle, and the servers a command
+  // can land on to the right. The stage, the trace under it and the request
+  // list all read the same records the rest of assh keeps.
+  const RT_SRC = {
+    web: { label: '网页', color: 'var(--accent)', glyph: '▤' },
+    cli: { label: 'CLI', color: 'var(--cyan)', glyph: '>_' },
+    ai: { label: 'AI', color: 'var(--violet)', glyph: '✳' },
+    mcp: { label: 'MCP', color: 'var(--amber)', glyph: '◈' },
+    plugin: { label: '插件', color: 'var(--drift)', glyph: '⬡' },
+    schedule: { label: '定时', color: 'var(--muted)', glyph: '◷' },
+    terminal: { label: '终端', color: 'var(--green)', glyph: '▸' },
+    gateway: { label: '网关', color: 'var(--accent)', glyph: '⌁' },
+    system: { label: '系统', color: 'var(--muted)', glyph: '·' },
+  };
+  const RT_DEPTH = { all: '全部服务器', active: '仅活跃', online: '仅在线' };
+  const RT_NS = 'http://www.w3.org/2000/svg';
+  function rtSrc(id) { return RT_SRC[id] || RT_SRC.system; }
+  function rtDay(at) {
+    const d = new Date(at);
+    if (isNaN(d)) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   }
-  function liveBadge(x, h) {
-    const st = liveState(x);
+  function rtToday() { return rtDay(new Date().toISOString()); }
+  function rtDayLabel(k) {
+    if (k === rtToday()) return '今天';
+    if (k === rtDay(new Date(Date.now() - 86400000).toISOString())) return '昨天';
+    return k.slice(5).replace('-', '/');
+  }
+  function rtGroupOf(h) { return String(h?.group || '').trim() || '未分组'; }
+  function rtHostByName(name) { return (S.state?.hosts || []).find((h) => h.name === name); }
+  function rtHostColor(id) {
+    const i = Math.max(0, (S.state?.hosts || []).findIndex((h) => h.id === id));
+    return ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)'][i % 7];
+  }
+  function rtHiddenName(name) {
+    const i = Math.max(0, (S.state?.hosts || []).findIndex((h) => h.name === name));
+    return 'server-' + (i + 1);
+  }
+  function rtName(name) { return S.rt.hide ? rtHiddenName(name) : (name || '本机'); }
+  function rtAddr(h) { return S.rt.hide ? '••••••' : `${h.username}@${h.addr}:${h.port}`; }
+  function rtRunReq(r) {
+    // A live run_end carries no start time; take it from the run already in
+    // state so the request keeps the time it was asked, not the time it ended.
+    if (!r.startedAt && !r.at) {
+      const known = (S.state?.recentRuns || []).find((x) => x.id === r.id);
+      if (known) r = Object.assign({}, known, r);
+    }
+    return {
+      id: r.id, key: r.id, at: r.startedAt || r.at || r.endedAt || new Date().toISOString(), source: r.via || 'web', host: r.hostName,
+      hostId: r.hostId, command: r.command, status: r.status, risk: r.risk,
+      durationMs: r.durationMs, exitCode: r.exitCode, approvalId: r.approvalId,
+      redacted: r.redacted, run: r, kind: 'run',
+    };
+  }
+  function rtKey(req) {
+    const bucket = Math.floor(new Date(req.at).getTime() / 8000);
+    if (req.kind !== 'run') return req.kind + '|' + (req.host || '') + '|' + bucket;
+    return req.kind + '|' + (req.host || '') + '|' + (req.command || '') + '|' + bucket;
+  }
+  function rtGwReq(c) {
+    const ok = !c.status || c.status === 'success';
+    return {
+      id: c.id, at: c.at, source: 'gateway', host: '本机', hostId: '',
+      command: `调用 ${c.model || '模型'}` + (c.masked ? ` · 脱敏 ${c.masked} 处` : ''),
+      status: ok ? 'success' : (c.status || 'error'), risk: '', durationMs: c.ms,
+      redacted: c.masked, kind: 'gateway', call: c,
+    };
+  }
+  function rtFeed() {
+    const map = new Map();
+    for (const r of S.state?.recentRuns || []) map.set(r.id, rtRunReq(r));
+    for (const c of S.gateway?.calls || []) map.set('gw|' + c.id, rtGwReq(c));
+    for (const r of S.rt.live || []) map.set(r.kind === 'run' ? r.id : rtKey(r), r);
+    for (const ev of S.activity) {
+      if (ev.kind.startsWith('run_') || ev.kind === 'hosts_changed' || ev.kind === 'approval_decided') continue;
+      if (!['terminal', 'approval', 'host_probe'].includes(ev.kind)) continue;
+      const terminalCmd = /已断开/.test(ev.title || '') ? '关闭终端' : '打开终端';
+      const req = {
+        id: ev.id, at: ev.at, source: ev.kind === 'terminal' ? 'terminal' : 'system',
+        host: ev.host || '本机', hostId: '',
+        command: ev.kind === 'terminal' ? terminalCmd : (ev.cmd || ev.title),
+        status: ev.kind === 'approval' ? 'pending' : 'info', risk: ev.sub || '',
+        durationMs: 0, kind: ev.kind, ev,
+      };
+      req.key = rtKey(req);
+      if (!map.has(req.key)) map.set(req.key, req);
+    }
+    return [...map.values()].sort((a, b) => new Date(b.at) - new Date(a.at));
+  }
+  function rtVisible(feed) {
+    let out = feed;
+    if (S.rt.day) out = out.filter((r) => rtDay(r.at) === S.rt.day);
+    if (S.rt.source) out = out.filter((r) => r.source === S.rt.source);
+    if (S.rt.group) out = out.filter((r) => rtGroupOf(rtHostByName(r.host) || {}) === S.rt.group);
+    return out;
+  }
+  function rtHosts() {
+    let hs = S.state?.hosts || [];
+    if (S.rt.group) hs = hs.filter((h) => rtGroupOf(h) === S.rt.group);
+    if (S.rt.depth === 'online') hs = hs.filter(isOnline);
+    if (S.rt.depth === 'active') hs = hs.filter((h) => isOnline(h) || liveState(S.hostLive[h.name]) !== 'idle');
+    return hs;
+  }
+  function rtStatusOf(r) {
+    if (r.kind === 'approval' || r.status === 'pending') return '待审批';
+    if (r.kind === 'terminal') return r.command === '关闭终端' ? '已断开' : '已连接';
+    if (r.kind === 'host_probe') return '已采集';
+    if (r.status === 'running') return '执行中';
+    if (r.status === 'success') return '完成';
+    if (r.status === 'denied') return '已拒绝';
+    if (r.status === 'timeout') return '超时';
+    if (r.status === 'failed' || r.status === 'error') return '失败';
+    return '事件';
+  }
+  function rtTone(r) {
+    if (r.kind === 'approval' || r.status === 'pending' || r.status === 'running') return 'wait';
+    if (['failed', 'timeout', 'denied', 'error'].includes(r.status)) return 'err';
+    if (r.kind === 'terminal' && r.command === '关闭终端') return 'muted';
+    return 'ok';
+  }
+  function rtStats(feed) {
+    return {
+      n: feed.length,
+      pending: feed.filter((r) => r.kind === 'approval' || r.status === 'pending').length,
+      err: feed.filter((r) => ['failed', 'timeout', 'denied', 'error'].includes(r.status)).length,
+    };
+  }
+  function rtStatsHTML(s) {
+    return `<span class="rt-stat" data-act="rt-errors" title="查看最近一条失败"><b>${s.n}</b><span>请求</span></span>
+      <span class="rt-stat ${s.pending ? 'warm' : ''}"><b>${s.pending}</b><span>审批</span></span>
+      <span class="rt-stat ${s.err ? 'bad' : ''}"><b>${s.err}</b><span>失败</span></span>`;
+  }
+  function rtCaption(feed) {
+    const r = feed[0];
+    if (!r) return '等待第一条请求。网页、CLI、AI、MCP 与终端的每一次交互都会经过这里。';
+    const s = rtSrc(r.source);
+    const host = rtName(r.host || '本机');
+    if (r.status === 'running') return `${s.label} 的请求正在送往 ${host}…`;
+    if (r.kind === 'approval') return `${s.label} 在 ${host} 前停下，等待你批准。`;
+    return `最近一条：${s.label} → ${host} · ${rtStatusOf(r)}。`;
+  }
+  function rtSourceCounts(feed) {
+    const c = {};
+    for (const r of feed) c[r.source] = (c[r.source] || 0) + 1;
+    return c;
+  }
+  function rtSrcsHTML(feed) {
+    const counts = rtSourceCounts(feed);
+    const ids = [...new Set(['web', 'cli', 'ai', 'mcp', 'gateway', 'terminal', ...Object.keys(counts)])];
+    return ids.map((id) => {
+      const s = rtSrc(id);
+      const n = counts[id] || 0;
+      const last = feed.find((r) => r.source === id);
+      return `<div class="rt-node rt-src ${S.rt.source === id ? 'on' : ''} ${n ? 'live' : ''}" data-src="${id}" data-act="rt-source" style="--agent:${s.color}">
+        <span class="rt-ic">${s.glyph}</span>
+        <b>${s.label}</b>
+        <small><span class="m">${n} 请求</span><span class="ef">${last ? ago(last.at) : '—'}</span></small>
+      </div>`;
+    }).join('');
+  }
+  function rtAcctsHTML(feed, hosts) {
+    if (!hosts.length) return '<li class="rt-idle">没有符合条件的服务器</li>';
+    const today = S.rt.day || rtToday();
+    const counts = hosts.map((h) => feed.filter((r) => r.host === h.name && rtDay(r.at) === today).length);
+    const max = Math.max(1, ...counts);
+    return hosts.map((h, i) => {
+      const x = S.hostLive[h.name] || {};
+      const st = liveState(x);
+      const last = feed.find((r) => r.host === h.name);
+      const word = st === 'run' ? '执行中' : st === 'terminal' ? '终端' : st === 'approval' ? '待审批'
+        : st === 'probe' ? '已采集' : isOnline(h) ? '在线' : '离线';
+      return `<li class="rt-acct ${st} ${isOnline(h) ? 'up' : ''}" data-host="${h.id}" data-act="rt-pick-host" style="--agent:${rtHostColor(h.id)}">
+        <span class="dot"></span>
+        <b><span class="who">${esc(rtName(h.name))}</span><code class="mdl">${esc(rtAddr(h))}</code></b>
+        <em>${word}</em>
+        <span class="bar"><i style="width:${Math.round((counts[i] / max) * 100)}%"></i></span>
+        <span class="pick">${last ? esc(trunc(last.command, 60)) : esc(h.group || '还没有交互')}</span>
+      </li>`;
+    }).join('');
+  }
+  function rtReqRow(r) {
+    const s = rtSrc(r.source), tone = rtTone(r);
+    return `<button class="rt-req ${tone} ${S.rt.sel === r.id ? 'on' : ''}" data-act="rt-select" data-id="${esc(r.id)}">
+      <span class="at">${clock(r.at)}</span>
+      <span class="asked"><i class="ag" style="--agent:${s.color}"></i><span class="ri">${s.glyph}</span><span class="m">${s.label}</span></span>
+      <span class="to"><i></i><span class="said">${esc(rtName(r.host || '本机'))} · <span class="mono">${esc(trunc(r.command, 76))}</span></span></span>
+      <span class="meta"><span class="pill ${tone}">${rtStatusOf(r)}</span>${r.durationMs ? `<span class="num">${dur(r.durationMs)}</span>` : ''}</span>
+    </button>`;
+  }
+  function rtReqsHTML(feed) {
+    if (!feed.length) return `<div class="rt-log-empty">这一天还没有请求。换一个日期，或在上方入口里执行一条命令。</div>`;
+    return feed.slice(0, 80).map(rtReqRow).join('');
+  }
+  function rtDaysHTML(feed) {
+    const keys = [...new Set(feed.map((r) => rtDay(r.at)).filter(Boolean))].slice(0, 7);
+    return `<button class="rt-day ${!S.rt.day ? 'on' : ''}" data-act="rt-day" data-day="">全部 <b>${feed.length}</b></button>` +
+      keys.map((k) => `<button class="rt-day ${S.rt.day === k ? 'on' : ''}" data-act="rt-day" data-day="${k}">${rtDayLabel(k)} <b>${feed.filter((r) => rtDay(r.at) === k).length}</b></button>`).join('');
+  }
+  function rtLogHTML(r) {
+    if (!r) return `<div class="rt-log-empty">在下方选择一条请求，查看它如何经过本机策略、脱敏与 SSH。</div>`;
+    const s = rtSrc(r.source), tone = rtTone(r);
+    const run = r.run || S.rt.detail[r.id] || null;
+    const host = rtHostByName(r.host);
+    const steps = [['入口', `${s.label} · ${clock(r.at)}`, 'ok']];
+    if (r.kind === 'run') {
+      const riskWord = r.risk === 'destructive' ? '破坏性' : r.risk === 'caution' ? '需确认' : '只读';
+      steps.push(['风险分类', riskWord, r.risk === 'destructive' || r.risk === 'caution' ? 'warn' : 'ok']);
+      if (r.approvalId || r.status === 'pending') steps.push(['审批闸门', r.status === 'pending' ? '等待批准' : '已批准', r.status === 'pending' ? 'wait' : 'ok']);
+      if (r.redacted) steps.push(['脱敏', `${r.redacted} 处已替换`, 'ok']);
+      steps.push(['SSH 执行', host ? `${rtName(host.name)} · ${rtAddr(host)}` : rtName(r.host), r.status === 'running' ? 'wait' : tone]);
+      steps.push(['完成', `${rtStatusOf(r)}${r.durationMs ? ' · ' + dur(r.durationMs) : ''}`, r.status === 'running' ? 'wait' : tone]);
+    } else if (r.kind === 'approval') {
+      steps.push(['审批闸门', '等待批准', 'wait']);
+      steps.push(['SSH 执行', rtName(r.host), 'muted']);
+    } else if (r.kind === 'terminal') {
+      steps.push(['终端会话', r.command === '关闭终端' ? '双向 PTY 已断开' : '双向 PTY 已连接', r.command === '关闭终端' ? 'muted' : 'ok']);
+    } else if (r.kind === 'gateway') {
+      steps.push(['脱敏', r.redacted ? `${r.redacted} 处已替换` : '未命中敏感内容', 'ok']);
+      steps.push(['本地模型', `${r.call?.model || '模型'}${r.durationMs ? ' · ' + dur(r.durationMs) : ''}`, tone]);
+    } else {
+      steps.push(['事件', r.command, 'ok']);
+    }
+    const stepHTML = steps.map(([t, sub, cls]) => `<li class="${cls}"><i class="rt-sdot"></i><div><div class="rt-st">${esc(t)}</div><div class="rt-ss">${esc(sub)}</div></div></li>`).join('');
+    const stream = S.evRuns.get(r.id)?.stream || '';
+    const out = run ? [run.stdout, run.stderr].filter(Boolean).join('\n') : stream;
+    let body;
+    if (r.kind === 'gateway') {
+      const c = r.call || {};
+      body = esc(`${c.model || '模型'} · ${c.in || 0} in / ${c.out || 0} out · ${c.ms || 0}ms` +
+        ((c.kinds || []).length ? '\n脱敏类型：' + c.kinds.join('，') : '') +
+        (c.agent ? '\n客户端：' + c.agent : ''));
+    } else {
+      body = out ? esc(out) : (r.status === 'running' ? '命令仍在执行，输出会实时出现在这里。' : '输出尚未读取。');
+    }
+    if (r.kind === 'run' && r.status !== 'running' && !run && !S.rt.detail[r.id] && !S.rt.loading[r.id]) queueMicrotask(() => loadRunDetail(r.id));
+    return `<div class="rt-log-head">
+      <span class="rt-lh-src" style="--agent:${s.color}"><i></i>${s.label}</span>
+      <code class="rt-lh-cmd">${esc(r.command)}</code>
+      <span class="rt-lh-host">${esc(rtName(r.host || '本机'))}</span>
+      <span class="spacer"></span>
+      <span class="pill ${tone}">${rtStatusOf(r)}</span>
+      <span class="note">${r.durationMs ? dur(r.durationMs) : clock(r.at)}</span>
+      <button class="text" data-act="rt-bodies">${S.rt.bodies ? '收起' : '请求 / 响应'}</button>
+      ${r.kind === 'run' ? `<button class="text" data-act="open-run" data-id="${esc(r.id)}">历史详情</button>` : ''}
+    </div>
+    <ol class="rt-steps">${stepHTML}</ol>
+    <div class="rt-bodies" ${S.rt.bodies ? '' : 'hidden'}>
+      <div class="rt-body"><div class="rt-bhead"><span>请求</span><button class="text" data-act="copy" data-copy="${esc(r.command)}">复制</button></div><pre>${esc(r.command)}</pre></div>
+      <div class="rt-body"><div class="rt-bhead"><span>响应</span>${r.exitCode ? `<span class="note">退出码 ${r.exitCode}</span>` : ''}</div><pre>${body}</pre></div>
+    </div>`;
+  }
+  async function loadRunDetail(id) {
+    if (S.rt.detail[id] || S.rt.loading[id]) return;
+    S.rt.loading[id] = true;
+    try { S.rt.detail[id] = await api('/runs/' + encodeURIComponent(id)); }
+    catch (_) { S.rt.detail[id] = { error: true }; }
+    S.rt.loading[id] = false;
+    if (S.page === 'routing' && S.rt.sel === id) renderRoutingLog();
+  }
+  function renderRoutingLog() {
+    const box = $('#rtLog');
+    if (!box) return;
+    const feed = rtFeed();
+    const req = feed.find((r) => r.id === S.rt.sel) || rtVisible(feed)[0];
+    if (req && !S.rt.sel) S.rt.sel = req.id;
+    box.innerHTML = rtLogHTML(req);
+  }
+  function applyRoutingSelection() {
+    const req = rtFeed().find((r) => r.id === S.rt.sel);
+    const host = req ? (req.hostId || rtHostByName(req.host)?.id || '') : '';
+    $$('.rt-req').forEach((b) => b.classList.toggle('on', b.dataset.id === req?.id));
+    $$('.rt-src').forEach((n) => n.classList.toggle('on', n.dataset.src === req?.source));
+    $$('.rt-acct').forEach((li) => li.classList.toggle('on', li.dataset.host === host));
+    for (const p of $$('#rtWires path')) {
+      const mine = !!req && (p.dataset.src === req.source || p.dataset.host === host);
+      p.classList.toggle('lit', mine);
+      p.classList.toggle('live', !!req && req.status === 'running' && mine);
+    }
+  }
+  function selectRouting(id) {
+    S.rt.sel = id;
+    S.rt.pin = true;
+    const req = rtFeed().find((r) => r.id === id);
+    if (req && req.kind === 'run' && req.status !== 'running') loadRunDetail(id);
+    renderRoutingLog();
+    applyRoutingSelection();
+  }
+  function rtRefresh(spawn) {
+    if (S.page !== 'routing') return;
+    const feed = rtFeed();
+    const vis = rtVisible(feed);
+    const hosts = rtHosts();
+    if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
+    const srcs = $('#rtSrcs');
+    if (srcs) srcs.innerHTML = rtSrcsHTML(feed);
+    const accts = $('#rtAccts');
+    if (accts) accts.innerHTML = rtAcctsHTML(vis, hosts);
+    const stats = $('#rtStats');
+    if (stats) stats.innerHTML = rtStatsHTML(rtStats(vis));
+    const cap = $('#rtCap');
+    if (cap) cap.textContent = rtCaption(vis);
+    const reqs = $('#rtReqs');
+    if (reqs) reqs.innerHTML = rtReqsHTML(vis);
+    const days = $('#rtDays');
+    if (days) days.innerHTML = rtDaysHTML(feed);
+    const chip = $('#rtHubChip');
+    if (chip) chip.textContent = S.live.series.some((x) => x.e) ? '路由中' : '在线';
+    renderRoutingLog();
+    mountRouting(spawn);
+  }
+  function rtLive(kind, data) {
+    if (!S.rt.live) S.rt.live = [];
+    let entry = null;
+    if (kind === 'run_start' && data.id) {
+      entry = rtRunReq(data);
+      entry.status = 'running';
+      S.rt.live.unshift(entry);
+    } else if (kind === 'run_end' && data.id) {
+      entry = rtRunReq(data);
+      const i = S.rt.live.findIndex((x) => x.id === entry.id);
+      if (i >= 0) {
+        entry.at = S.rt.live[i].at || entry.at;
+        if (!entry.command) entry.command = S.rt.live[i].command;
+        S.rt.live[i] = entry;
+      } else S.rt.live.unshift(entry);
+    } else if (kind === 'terminal' || kind === 'approval' || kind === 'host_probe') {
+      entry = {
+        id: 'ev' + Math.random().toString(36).slice(2), at: new Date().toISOString(),
+        source: kind === 'terminal' ? 'terminal' : 'system', host: data.hostName || data.host || '',
+        hostId: data.hostId || '',
+        command: kind === 'terminal' ? (data.state === 'open' ? '打开终端' : '关闭终端')
+          : kind === 'approval' ? (data.command || '等待审批') : '采集服务器信息',
+        status: kind === 'approval' ? 'pending' : (kind === 'terminal' && data.state === 'closed' ? 'info' : 'success'),
+        kind, ev: data, risk: data.risk || '', durationMs: 0,
+      };
+      S.rt.live.unshift(entry);
+    }
+    if (S.rt.live.length > 160) S.rt.live.length = 160;
+    if (entry) {
+      if (!S.rt.pin && S.page === 'routing') S.rt.sel = entry.id;
+      if (S.rt.day && !rtVisible(rtFeed()).some((r) => rtDay(r.at) === S.rt.day)) S.rt.day = '';
+      rtRefresh(entry);
+    }
+  }
+
+  // ---------- the stage: wires, flights and geometry ----------
+  function rtWire(x1, y1, x2, y2) {
+    const dx = Math.max(24, Math.abs(x2 - x1) * 0.5);
+    return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+  }
+  function rtFly(path, color, opts = {}) {
+    const sky = $('#rtSky');
+    if (!sky || !path) return;
+    const d = path.getAttribute('d');
+    if (!d) return;
+    const g = document.createElementNS(RT_NS, 'g');
+    g.setAttribute('class', 'rt-flier' + (opts.back ? ' back' : '') + (opts.err ? ' err' : ''));
+    g.style.setProperty('--agent', color);
+    const pkt = document.createElementNS(RT_NS, 'circle');
+    pkt.setAttribute('class', 'pkt');
+    pkt.setAttribute('r', opts.back ? '3.4' : '3');
+    const bird = document.createElementNS(RT_NS, 'path');
+    bird.setAttribute('class', 'rt-birdmini');
+    bird.setAttribute('d', 'M0 6c3-4 7-5 10-5-1 2-2 3-2 5 3-1 6 0 8 2-4 0-6 1-8 3-3 3-7 4-10 3 2-1 3-2 3-4-1 0-2 0-3-1z');
+    bird.setAttribute('transform', 'translate(5,-8) scale(.55)');
+    const am = document.createElementNS(RT_NS, 'animateMotion');
+    am.setAttribute('dur', (opts.dur || 900) + 'ms');
+    am.setAttribute('path', d);
+    am.setAttribute('fill', 'freeze');
+    if (opts.back) {
+      am.setAttribute('keyPoints', '1;0');
+      am.setAttribute('keyTimes', '0;1');
+      am.setAttribute('calcMode', 'linear');
+    }
+    g.append(pkt, bird, am);
+    sky.appendChild(g);
+    setTimeout(() => g.remove(), (opts.dur || 900) + 300);
+  }
+  function rtSpawn(req) {
+    if (!req) return;
+    const paths = S.rt.paths || {};
+    const hostId = req.hostId || rtHostByName(req.host)?.id || '';
+    const sp = paths['s:' + req.source];
+    const hp = paths['h:' + hostId];
+    const color = rtSrc(req.source).color;
+    const err = ['failed', 'timeout', 'denied', 'error'].includes(req.status);
+    if (req.status === 'running' || req.kind !== 'run') {
+      if (sp) rtFly(sp, color, { dur: 820 });
+      if (hp) setTimeout(() => rtFly(hp, color, { dur: 820 }), 300);
+      return;
+    }
+    if (hp) setTimeout(() => rtFly(hp, color, { dur: 760, back: true, err }), 60);
+    if (sp) setTimeout(() => rtFly(sp, color, { dur: 760, back: true, err }), 360);
+  }
+  function mountRouting(spawn) {
+    const stage = $('#rtStage');
+    const wires = $('#rtWires');
+    const sky = $('#rtSky');
+    if (!stage || !wires || !sky) return;
+    const sr = stage.getBoundingClientRect();
+    const hub = $('#rtHub');
+    const hr = hub?.getBoundingClientRect();
+    const hubL = { x: hr ? hr.left - sr.left : 0, y: hr ? hr.top - sr.top + hr.height / 2 : 0 };
+    const hubR = { x: hr ? hr.right - sr.left : 0, y: hubL.y };
+    wires.innerHTML = '';
+    S.rt.paths = {};
+    for (const n of stage.querySelectorAll('.rt-src[data-src]')) {
+      const r = n.getBoundingClientRect();
+      const p = document.createElementNS(RT_NS, 'path');
+      p.setAttribute('d', rtWire(r.right - sr.left, r.top - sr.top + r.height / 2, hubL.x, hubL.y));
+      p.dataset.src = n.dataset.src;
+      p.style.setProperty('--agent', rtSrc(n.dataset.src).color);
+      wires.appendChild(p);
+      S.rt.paths['s:' + n.dataset.src] = p;
+    }
+    for (const li of stage.querySelectorAll('.rt-acct[data-host]')) {
+      const r = li.getBoundingClientRect();
+      const p = document.createElementNS(RT_NS, 'path');
+      p.setAttribute('d', rtWire(hubR.x, hubR.y, r.left - sr.left, r.top - sr.top + r.height / 2));
+      p.dataset.host = li.dataset.host;
+      p.style.setProperty('--agent', rtHostColor(li.dataset.host));
+      wires.appendChild(p);
+      S.rt.paths['h:' + li.dataset.host] = p;
+    }
+    applyRoutingSelection();
+    if (spawn) rtSpawn(spawn);
+    else {
+      // Anything still running gets a flight on first draw, so a page opened
+      // mid-command shows the request on its way rather than a still stage.
+      const running = rtVisible(rtFeed()).filter((r) => r.status === 'running').slice(0, 4);
+      running.forEach((r, i) => setTimeout(() => rtSpawn(r), i * 120));
+    }
+  }
+
+  // ---------- replay ----------
+  function routingReplayHTML() {
+    const rp = S.rt.replay;
+    if (!rp) return '';
+    const cur = rp.list[Math.min(rp.i, rp.list.length - 1)];
+    return `<div class="rt-replay" id="rtReplay">
+      <div class="rp-top"><span class="rp-tag">回放</span><b class="rp-clock">${clock(cur?.at)}</b><small class="rp-day">${rp.day ? rtDayLabel(rp.day) : '全部'}</small><span class="rp-skip">${Math.min(rp.i + 1, rp.list.length)} / ${rp.list.length}</span><span class="spacer"></span><button class="text" data-act="rt-replay-speed">${rp.speed}×</button><button class="text" data-act="rt-replay-stop">停止</button></div>
+      <div class="rp-track"><i style="width:${Math.round(((rp.i + 1) / Math.max(1, rp.list.length)) * 100)}%"></i></div>
+    </div>`;
+  }
+  function startReplay() {
+    stopReplay(false);
+    if (S.rt.day && !rtVisible(rtFeed()).some((r) => rtDay(r.at) === S.rt.day)) S.rt.day = '';
+    const list = rtVisible(rtFeed()).slice().reverse();
+    if (!list.length) { toast('没有可回放的请求', '', 'warn'); return; }
+    S.rt.replay = { list, i: 0, speed: S.rt.replaySpeed || 1, day: S.rt.day, timer: 0 };
+    const step = () => {
+      const rp = S.rt.replay;
+      if (!rp) return;
+      const r = rp.list[rp.i];
+      if (r) {
+        S.rt.sel = r.id;
+        rtRefresh(r);
+        const slot = $('#rtReplaySlot');
+        if (slot) slot.innerHTML = routingReplayHTML();
+      }
+      rp.i++;
+      if (rp.i >= rp.list.length) { rp.timer = setTimeout(() => stopReplay(true), 900 / rp.speed); return; }
+      rp.timer = setTimeout(step, 1400 / rp.speed);
+    };
+    step();
+  }
+  function stopReplay(keep) {
+    const rp = S.rt.replay;
+    if (rp?.timer) clearTimeout(rp.timer);
+    S.rt.replay = null;
+    if (!keep) S.rt.sel = '';
+    const slot = $('#rtReplaySlot');
+    if (slot) slot.innerHTML = '';
+    if (S.page === 'routing') applyRoutingSelection();
+  }
+
+  function rtGroups() {
+    const hosts = S.state?.hosts || [];
+    const map = new Map();
+    for (const h of hosts) {
+      const g = rtGroupOf(h);
+      const x = map.get(g) || { name: g, hosts: [], online: 0, running: 0, pending: 0, tags: new Set() };
+      x.hosts.push(h);
+      if (isOnline(h)) x.online++;
+      const st = liveState(S.hostLive[h.name]);
+      if (st === 'run') x.running++;
+      if (st === 'approval') x.pending++;
+      for (const t of h.tags || []) x.tags.add(t);
+      map.set(g, x);
+    }
+    return [...map.values()].sort((a, b) => b.hosts.length - a.hosts.length);
+  }
+  function viewGroups() {
+    const groups = rtGroups();
+    const hosts = S.state?.hosts || [];
+    const online = hosts.filter(isOnline).length;
+    const active = hosts.filter((h) => liveState(S.hostLive[h.name]) !== 'idle').length;
+    const feed = rtFeed();
+    return `<div class="page-enter rt-gpage">
+      <div class="toolbar">
+        <button class="text" data-act="nav-routing">← 返回路由</button>
+        <span class="spacer"></span>
+        <span class="note">${groups.length} 个分组 · ${hosts.length} 台服务器</span>
+        <button class="text" data-act="rt-gshare">复制摘要</button>
+        <button class="text" data-act="nav-hosts">管理服务器</button>
+      </div>
+      <div class="rt-gstats">
+        <div class="rt-gstat"><span class="label">分组</span><b>${groups.length}</b><small>来自服务器的分组字段</small></div>
+        <div class="rt-gstat"><span class="label">服务器</span><b>${hosts.length}</b><small>${online} 台在线</small></div>
+        <div class="rt-gstat"><span class="label">活跃</span><b>${active}</b><small>执行、终端或待审批</small></div>
+        <div class="rt-gstat"><span class="label">请求</span><b>${feed.length}</b><small>当前会话记录</small></div>
+      </div>
+      <div class="list">
+        ${groups.length ? groups.map((g) => `<div class="row click rt-group-row" data-act="rt-group" data-group="${esc(g.name)}">
+          <span class="ic">${ic('server', 18)}</span>
+          <div class="who">
+            <div class="name">${esc(g.name)} ${S.rt.group === g.name ? '<span class="pm-chip up">正在过滤</span>' : ''}</div>
+            <div class="sub">${g.hosts.length} 台 · ${g.online} 在线${g.running ? ' · ' + g.running + ' 执行中' : ''}${g.pending ? ' · ' + g.pending + ' 待审批' : ''}</div>
+            ${g.tags.size ? `<div class="chips">${[...g.tags].slice(0, 6).map((t) => `<span class="pm-chip">${esc(t)}</span>`).join('')}</div>` : ''}
+          </div>
+          <span class="spacer"></span>
+          <button class="text" data-act="rt-gcheck" data-group="${esc(g.name)}">自检</button>
+          <button class="text primary" data-act="rt-group" data-group="${esc(g.name)}">只看这一组</button>
+        </div>`).join('') : emptyState('▤', '还没有分组', '在服务器编辑里填写“分组”，这里会自动汇总。', '<button class="text primary" data-act="nav-hosts">去服务器页</button>')}
+      </div>
+      <div class="note">分组来自服务器的“分组”字段；点进一组后，路由舞台、请求与统计都会只看该组。</div>
+    </div>`;
+  }
+
+  function viewRouting() {
+    const feed = rtFeed();
+    const vis = rtVisible(feed);
+    const hosts = rtHosts();
+    if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
+    const depth = RT_DEPTH[S.rt.depth] || RT_DEPTH.all;
+    const groupChip = S.rt.group ? `<button class="rt-chip on" data-act="rt-group-clear">分组：${esc(S.rt.group)} ×</button>` : '';
+    const srcChip = S.rt.source ? `<button class="rt-chip on" data-act="rt-source" data-src="${S.rt.source}">入口：${rtSrc(S.rt.source).label} ×</button>` : '';
+    const today = S.rt.day || rtToday();
+    return `<div class="page-enter rt-page">
+      <div class="toolbar rt-toolbar">
+        <span class="label">路由</span>
+        <span class="rt-livedot ${S.live.events ? 'on' : ''}" aria-hidden="true"></span>
+        <span class="note">实时，随 assh 的每次决策</span>
+        <span class="spacer"></span>
+        ${groupChip}${srcChip}
+        <button class="text" data-act="rt-hide" aria-pressed="${S.rt.hide ? 'true' : 'false'}">${S.rt.hide ? '显示名称' : '隐藏主机名'}</button>
+        <button class="text" data-act="nav-groups">路由分组 ›</button>
+        <button class="text" data-act="nav-settings">设置 ›</button>
+      </div>
+
+      <section class="rt" id="rtStageWrap">
+        <div class="rt-top">
+          <div class="rt-toprow">
+            <div class="rt-what">现在：<b>${S.rt.group ? esc(S.rt.group) : S.rt.source ? rtSrc(S.rt.source).label + ' 入口' : '全部入口与服务器'}</b>${S.rt.group ? ' · ' + hosts.length + ' 台服务器' : ''}</div>
+            <button class="text rt-depth" data-act="rt-depth" title="改变舞台上显示的服务器">${depth} <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button>
+          </div>
+          <p class="rt-mode">网页、CLI、AI、MCP 与终端的请求先在本机分类、审批与脱敏，再沿 SSH 落到服务器；每一次失败与改道都留在这里。</p>
+        </div>
+        <div id="rtReplaySlot">${routingReplayHTML()}</div>
+        <div class="rt-stage" id="rtStage">
+          <svg class="rt-wires" id="rtWires" aria-hidden="true"></svg>
+          <div class="rt-srcs" id="rtSrcs">${rtSrcsHTML(feed)}</div>
+          <div class="rt-node rt-hub" id="rtHub">
+            <svg class="rt-bird" viewBox="0 0 44 44" aria-hidden="true"><use href="#bird"/></svg>
+            <b>assh</b><small>本机策略</small><i id="rtHubChip">${S.live.series.some((x) => x.e) ? '路由中' : '在线'}</i>
+          </div>
+          <ol class="rt-accts" id="rtAccts">${rtAcctsHTML(vis, hosts)}</ol>
+          <svg class="rt-sky" id="rtSky" aria-hidden="true"></svg>
+        </div>
+        <div class="rt-foot">
+          <p class="rt-cap" id="rtCap">${esc(rtCaption(vis))}</p>
+          <div class="rt-stats" id="rtStats">${rtStatsHTML(rtStats(vis))}</div>
+        </div>
+      </section>
+
+      <div class="rt-log" id="rtLog">${rtLogHTML(vis.find((r) => r.id === S.rt.sel) || vis[0])}</div>
+
+      <div class="row-head rt-req-head">
+        <span class="label">请求</span><span class="note">${vis.length} 条 · 点击查看路由轨迹</span>
+        <span class="spacer"></span>
+        <button class="text" data-act="rt-replay">${S.rt.replay ? '回放中…' : '回放'}</button>
+        <button class="text" data-act="rt-refresh">刷新</button>
+      </div>
+      <div class="rt-days" id="rtDays">${rtDaysHTML(feed)}</div>
+      <div class="list rt-reqs" id="rtReqs">${rtReqsHTML(vis)}</div>
+
+      <div class="section">
+        <div class="row-head"><span class="label">服务器</span><span class="spacer"></span><span class="note">${hosts.length} 台 · ${rtDayLabel(today)}的命令与状态</span><button class="text" data-act="nav-hosts">管理 ›</button></div>
+        <div class="list">
+          ${hosts.length ? hosts.map((h) => {
+            const x = S.hostLive[h.name] || {};
+            const st = liveState(x);
+            const n = vis.filter((r) => r.host === h.name && rtDay(r.at) === today).length;
+            const fails = vis.filter((r) => r.host === h.name && ['failed', 'timeout', 'denied'].includes(r.status)).length;
+            return `<div class="row click" data-act="host-detail" data-id="${h.id}">
+              <span class="ic">${ic('server', 18)}</span>
+              <div class="who">
+                <div class="name">${esc(rtName(h.name))} ${rtStateBadge(st, isOnline(h))}</div>
+                <div class="sub mono">${esc(rtAddr(h))}${h.group ? ' · ' + esc(h.group) : ''}${h.lastLatencyMs ? ' · ' + h.lastLatencyMs + 'ms' : ''}</div>
+              </div>
+              <span class="note">${n} 条命令${fails ? ' · ' + fails + ' 失败' : ''}</span>
+              <span class="note">${h.lastSeen ? ago(h.lastSeen) : '从未连接'}</span>
+            </div>`;
+          }).join('') : emptyState('▤', '没有符合条件的服务器', '换一个分组或深度，或先添加服务器。', '<button class="text primary" data-act="host-add">添加服务器</button>')}
+        </div>
+      </div>
+    </div>`;
+  }
+  function rtStateBadge(st, online) {
     if (st === 'run') return '<span class="status-line online"><span class="dot pulse"></span>执行中</span>';
     if (st === 'terminal') return '<span class="status-line online"><span class="dot pulse"></span>终端</span>';
     if (st === 'approval') return '<span class="status-line" style="color:var(--amber)"><span class="dot"></span>待审批</span>';
     if (st === 'probe') return '<span class="status-line" style="color:var(--cyan)"><span class="dot"></span>已采集</span>';
-    if (!isOnline(h)) return '<span class="status-line offline"><span class="dot"></span>离线</span>';
+    if (!online) return '<span class="status-line offline"><span class="dot"></span>离线</span>';
     return '<span class="status-line online"><span class="dot"></span>在线</span>';
-  }
-  function viewRouting() {
-    const hosts = S.state?.hosts || [];
-    const online = hosts.filter(isOnline).length;
-    const running = hosts.reduce((n, h) => n + (S.hostLive[h.name]?.running || 0), 0);
-    const terminals = hosts.filter((h) => liveState(S.hostLive[h.name]) === 'terminal').length;
-    const approvals = hosts.filter((h) => liveState(S.hostLive[h.name]) === 'approval').length;
-    const evPerMin = S.live.series.reduce((n, x) => n + x.e, 0);
-    const evs = S.activity.slice(0, 24);
-    const bySource = { web: 0, cli: 0, ai: 0, mcp: 0 };
-    for (const r of (S.state?.recentRuns || [])) if (bySource[r.via] != null) bySource[r.via]++;
-    return `<div class="page-enter">
-      <div class="toolbar">
-        <span class="status-line online"><span class="dot pulse"></span>实时</span>
-        <span class="note">每一条命令、终端与 AI 工具调用都会落到对应服务器</span>
-        <span class="spacer"></span>
-        <button class="text action" data-act="routing-refresh">刷新</button>
-      </div>
-
-      <div class="rt-flow">
-        <div class="rt-col">
-          <span class="rt-label">入口</span>
-          <span class="rt-node">网页 <b>${bySource.web}</b></span>
-          <span class="rt-node">CLI <b>${bySource.cli}</b></span>
-          <span class="rt-node">AI <b>${bySource.ai}</b></span>
-          <span class="rt-node">MCP <b>${bySource.mcp}</b></span>
-        </div>
-        <span class="rt-arrow">→</span>
-        <div class="rt-col">
-          <span class="rt-label">本机策略</span>
-          <span class="rt-node">风险分类</span>
-          <span class="rt-node">审批闸门 <b>${approvals}</b></span>
-          <span class="rt-node">脱敏引擎</span>
-          <span class="rt-node">审计</span>
-        </div>
-        <span class="rt-arrow">→</span>
-        <div class="rt-col">
-          <span class="rt-label">服务器</span>
-          ${hosts.length ? hosts.slice(0, 4).map((h) => `<span class="rt-node ${['run', 'terminal'].includes(liveState(S.hostLive[h.name])) ? 'hot' : ''}">${esc(h.name)}</span>`).join('') : '<span class="rt-node">还没有服务器</span>'}
-          ${hosts.length > 4 ? `<span class="rt-node soft">+${hosts.length - 4}</span>` : ''}
-        </div>
-      </div>
-
-      <div class="list">
-        ${statRow('在线服务器', `${online} / ${hosts.length}`, hosts.length ? '连接状态来自最近一次检查与探测' : '添加服务器后开始路由', '')}
-        ${statRow('正在执行', String(running), running ? '命令结束后自动回落' : '当前没有运行中的命令', running ? 'amber' : 'green')}
-        ${statRow('活跃终端', String(terminals), terminals ? '真实 SSH 会话保持中' : '没有打开的终端会话', terminals ? 'amber' : '')}
-        ${statRow('事件/分', String(evPerMin), `${approvals ? approvals + ' 个审批等待处理 · ' : ''}SSE 实时流`, approvals ? 'amber' : '')}
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">服务器交互</span><span class="spacer"></span><span class="note">${hosts.length} 条路由 · 点击查看详情</span></div>
-        <div class="list">
-          ${hosts.length ? hosts.map((h) => {
-            const x = S.hostLive[h.name] || {};
-            return `<div class="row click rt-row" data-act="host-detail" data-id="${h.id}">
-              <span class="ic">${ic('server', 18)}</span>
-              <div class="who">
-                <div class="name">${esc(h.name)} ${liveBadge(x, h)}</div>
-                <div class="sub">${x.cmd ? `<span class="mono">${esc(trunc(x.cmd, 70))}</span>` : (x.last ? '最近交互 ' + ago(new Date(x.last).toISOString()) : '还没有交互')}${x.source ? ' · 来源 ' + esc(x.source) : ''}</div>
-              </div>
-              ${hostSpark(h.name)}
-              <span class="note">${x.running ? x.running + ' 运行中' : (x.events ? x.events + ' 事件' : '')}</span>
-              <div class="row-actions">
-                <button class="text" data-act="host-terminal" data-id="${h.id}">终端</button>
-                <button class="text" data-act="host-check" data-id="${h.id}">检查</button>
-              </div>
-            </div>`;
-          }).join('') : emptyState('⌁', '还没有可路由的服务器', '添加服务器后，网页、CLI、AI 与 MCP 的每一次交互都会在这里实时显示。', '<button class="text primary" data-act="host-add">添加服务器</button>')}
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="row-head"><span class="label">实时事件</span><span class="spacer"></span><span class="note">最近 ${evs.length} 条</span></div>
-        <div class="list">
-          ${evs.length ? evs.map((ev) => `<div class="call">
-            <span class="time">${clock(ev.at)}</span>
-            <span class="agent">${esc(ev.host || '本机')}</span>
-            <span class="model">${esc(ev.cmd || ev.title)}</span>
-            <span class="spacer"></span>
-            <span class="result">${esc(ev.sub || ev.kind)}</span>
-          </div>`).join('') : emptyState('◌', '还没有交互', '连接服务器、执行命令或与 AI 对话，事件会实时出现在这里。')}
-        </div>
-      </div>
-    </div>`;
   }
 
   // ---------------------------------------------------------------- gateway
@@ -2195,6 +2715,75 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     'nav-history': () => navigate('history'),
     refresh: async () => { await refreshState(false); render(); },
     'routing-refresh': async () => { await refreshState(false); render(); },
+    'rt-refresh': async () => { await refreshState(false); rtRefresh(); },
+    'nav-routing': () => navigate('routing'),
+    'nav-groups': () => navigate('groups'),
+    'rt-hide': () => { S.rt.hide = !S.rt.hide; render(); },
+    'rt-depth': () => {
+      S.rt.depth = S.rt.depth === 'all' ? 'online' : S.rt.depth === 'online' ? 'active' : 'all';
+      render();
+    },
+    'rt-source': (el) => {
+      const id = el.dataset.src || el.dataset.id || '';
+      S.rt.source = S.rt.source === id ? '' : id;
+      S.rt.pin = false;
+      render();
+    },
+    'rt-day': (el) => { S.rt.day = el.dataset.day || ''; S.rt.pin = false; render(); },
+    'rt-group': (el) => {
+      const g = el.dataset.group || '';
+      S.rt.group = S.rt.group === g ? '' : g;
+      if (S.page === 'groups') navigate('routing');
+      else render();
+    },
+    'rt-group-clear': () => { S.rt.group = ''; render(); },
+    'rt-gcheck': async (el) => {
+      const g = el.dataset.group || '';
+      const hs = (S.state?.hosts || []).filter((h) => rtGroupOf(h) === g);
+      if (!hs.length) return;
+      toast('开始自检', `${g} · ${hs.length} 台服务器`, 'info');
+      let ok = 0;
+      for (const h of hs) {
+        try { const r = await api(`/hosts/${h.id}/check`, { method: 'POST', body: {} }); if (r.ok) ok++; } catch (_) {}
+      }
+      toast('自检完成', `${ok}/${hs.length} 在线`, ok === hs.length ? 'ok' : ok ? 'warn' : 'err');
+      await refreshState(true);
+      if (S.page === 'groups' || S.page === 'routing') render();
+    },
+    'rt-gshare': async () => {
+      const groups = rtGroups();
+      const hosts = S.state?.hosts || [];
+      const lines = [`assh 路由分组 · ${groups.length} 组 / ${hosts.length} 台`, ''];
+      for (const g of groups) {
+        lines.push(`${g.name} — ${g.hosts.length} 台 · ${g.online} 在线${g.running ? ' · ' + g.running + ' 执行中' : ''}${g.pending ? ' · ' + g.pending + ' 待审批' : ''}`);
+        for (const h of g.hosts) lines.push(`  ${S.rt.hide ? rtHiddenName(h.name) : h.name}  ${S.rt.hide ? '••••••' : h.username + '@' + h.addr + ':' + h.port}`);
+      }
+      try { await navigator.clipboard.writeText(lines.join('\n')); toast('已复制摘要', `${groups.length} 个分组`, 'ok'); }
+      catch (_) { toast('复制失败', '浏览器拒绝了剪贴板访问', 'err'); }
+    },
+    'rt-pick-host': (el) => {
+      const id = el.dataset.host;
+      const r = rtVisible(rtFeed()).find((x) => (x.hostId || rtHostByName(x.host)?.id) === id);
+      if (r) selectRouting(r.id);
+      else openDrawer(id);
+    },
+    'rt-select': (el) => selectRouting(el.dataset.id),
+    'rt-bodies': () => { S.rt.bodies = !S.rt.bodies; renderRoutingLog(); },
+    'rt-replay': () => startReplay(),
+    'rt-replay-stop': () => stopReplay(false),
+    'rt-replay-speed': () => {
+      const rp = S.rt.replay;
+      const next = (rp?.speed || S.rt.replaySpeed || 1) === 1 ? 2 : (rp?.speed || 1) === 2 ? 4 : 1;
+      S.rt.replaySpeed = next;
+      if (rp) { rp.speed = next; if (rp.timer) clearTimeout(rp.timer); }
+      const slot = $('#rtReplaySlot');
+      if (slot) slot.innerHTML = routingReplayHTML();
+    },
+    'rt-errors': () => {
+      const bad = rtVisible(rtFeed()).find((r) => ['failed', 'timeout', 'denied', 'error'].includes(r.status));
+      if (bad) selectRouting(bad.id);
+      else toast('没有失败请求', '最近一段时间内一切正常', 'ok');
+    },
     'host-add': () => openHostForm(),
     'host-edit': (el) => openHostForm(hostById(el.dataset.id)),
     'host-detail': (el) => openDrawer(el.dataset.id),
@@ -2408,6 +2997,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     // xterm owns a detached DOM node; do not keep a dead terminal around when
     // the user leaves the page. Reconnect is explicit and fast.
     if (prevPage === 'terminal' && (page !== 'terminal' || (arg && arg !== S.terminalHost))) disposeTerminal();
+    if (prevPage === 'routing' && page !== 'routing') stopReplay(true);
     S.page = page;
     S.arg = arg;
     if (page === 'terminal' && arg) {
@@ -2423,6 +3013,8 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
         if (!S.plugins) await loadPlugins();
       } else if (page === 'gateway') {
         await loadGateway();
+      } else if (page === 'routing') {
+        if (!S.gateway) loadGateway().then(() => { if (S.page === 'routing') rtRefresh(); });
       } else if (page === 'masking') {
         if (!S.masking) await loadMasking();
       } else if (page === 'settings') {
@@ -2450,7 +3042,8 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
   }
 
   function syncNav() {
-    $$('#nav .nav-item').forEach((b) => b.classList.toggle('on', b.dataset.page === S.page));
+    const navPage = S.page === 'groups' ? 'routing' : S.page;
+    $$('#nav .nav-item').forEach((b) => b.classList.toggle('on', b.dataset.page === navPage));
     requestAnimationFrame(moveNavHl);
     const meta = PAGES[S.page] || PAGES.overview;
     $('#pageTitle').textContent = meta.title;
@@ -2468,6 +3061,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     overview: viewOverview,
     hosts: viewHosts,
     routing: viewRouting,
+    groups: viewGroups,
     terminal: viewTerminal,
     history: viewHistory,
     chat: viewChat,
@@ -2503,6 +3097,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
     }
     if (S.page === 'settings') loadSettings().then(() => { /* no-op */ });
     if (S.page === 'overview') { seedLive(); paintLive(); }
+    if (S.page === 'routing') mountRouting();
     if (S.page === 'insights') {
       // Fresh cards animate in via CSS; nothing else to do.
     }
