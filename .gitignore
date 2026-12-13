@@ -1,0 +1,10 @@
+.DS_Store
+assh
+assh-bin
+/dist/
+*.db
+*.db-shm
+*.db-wal
+*.log
+coverage.out
+.assh/

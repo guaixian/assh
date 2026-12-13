@@ -1,0 +1,34 @@
+{
+  "id": "tls-expiry",
+  "name": "TLS 证书检查",
+  "version": "0.1.0",
+  "description": "从本地直接连接目标 TLS 端口，报告证书域名、颁发者、到期时间与剩余天数。",
+  "author": "assh examples",
+  "homepage": "https://github.com/guaixian/assh",
+  "command": ["python3", "plugin.py"],
+  "tools": [
+    {
+      "name": "tls_expiry",
+      "description": "检查一个 HTTPS/TLS 端点的证书链和到期时间。不需要登录服务器，也不会上传任何凭据。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "域名或 IP，例如 example.com"
+          },
+          "port": {
+            "type": "integer",
+            "description": "TLS 端口，默认 443"
+          },
+          "sni": {
+            "type": "string",
+            "description": "可选的 SNI 主机名（默认与 host 相同）"
+          }
+        },
+        "required": ["host"]
+      },
+      "risk": "safe"
+    }
+  ]
+}

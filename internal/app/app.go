@@ -1,0 +1,121 @@
+// Package app wires the local runtime together. The same object backs the web
+// server, the CLI and the MCP bridge, so there is exactly one code path for
+// policies, masking and connection handling.
+package app
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+
+	"github.com/guaixian/assh/internal/ai"
+	"github.com/guaixian/assh/internal/config"
+	"github.com/guaixian/assh/internal/plugin"
+	"github.com/guaixian/assh/internal/redact"
+	"github.com/guaixian/assh/internal/sshmgr"
+	"github.com/guaixian/assh/internal/store"
+	"github.com/guaixian/assh/internal/vault"
+)
+
+const Version = "0.1.0"
+
+type App struct {
+	Paths   config.Paths
+	DB      *store.Store
+	V       *vault.Vault
+	Redact  *redact.Engine
+	Mgr     *sshmgr.Manager
+	AI      *ai.Engine
+	Plugins *plugin.Manager
+}
+
+func Open(p config.Paths) (*App, error) {
+	if err := p.Ensure(); err != nil {
+		return nil, err
+	}
+	db, err := store.Open(p.DB)
+	if err != nil {
+		return nil, err
+	}
+	v, err := vault.Open(p.Key)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	r, err := redact.New(v, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if raw := db.Setting("mask.options"); strings.TrimSpace(raw) != "" {
+		var o redact.Options
+		if json.Unmarshal([]byte(raw), &o) == nil {
+			o.Enabled = db.Setting("mask.enabled") != "false"
+			_ = r.SetOptions(o)
+		}
+	}
+	mgr := sshmgr.New(db, v, r)
+	// Credentials on file are remembered up front so even a shell command
+	// printed by the AI is masked before it leaves the machine.
+	hosts, _ := db.Hosts()
+	for _, h := range hosts {
+		if h.PasswordEnc != "" {
+			if pw, err := v.Decrypt(h.PasswordEnc); err == nil && pw != "" {
+				r.Remember("PASSWORD", pw)
+			}
+		}
+		if h.KeyPassEnc != "" {
+			if kp, err := v.Decrypt(h.KeyPassEnc); err == nil && kp != "" {
+				r.Remember("KEY_PASSPHRASE", kp)
+			}
+		}
+	}
+	plugins := plugin.NewManager(p.Plugins)
+	aiEng := ai.New(db, mgr, r, v, plugins)
+	return &App{Paths: p, DB: db, V: v, Redact: r, Mgr: mgr, AI: aiEng, Plugins: plugins}, nil
+}
+
+func (a *App) Close() {
+	if a.Mgr != nil {
+		a.Mgr.Close()
+	}
+	if a.DB != nil {
+		_ = a.DB.Close()
+	}
+}
+
+// Token reads the local access token, creating one on first run.
+func Token(p config.Paths) (string, error) {
+	if err := p.Ensure(); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(p.Token)
+	if err == nil {
+		t := strings.TrimSpace(string(b))
+		if len(t) >= 16 {
+			return t, nil
+		}
+	}
+	if !errors.Is(err, os.ErrNotExist) && err != nil {
+		return "", err
+	}
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	t := hex.EncodeToString(buf)
+	if err := os.WriteFile(p.Token, []byte(t+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return t, nil
+}
+
+// RotateToken replaces the local access token; existing browser sessions and
+// CLI configs stop working until they are updated.
+func RotateToken(p config.Paths) (string, error) {
+	_ = os.Remove(p.Token)
+	return Token(p)
+}
