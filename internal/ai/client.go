@@ -43,11 +43,12 @@ type Message struct {
 }
 
 type Turn struct {
-	Content    string
-	ToolCalls  []ToolCall
-	Finish     string
-	PromptTok  int
-	OutputTok  int
+	Content   string
+	ToolCalls []ToolCall
+	Finish    string
+	PromptTok int
+	OutputTok int
+	CachedTok int
 }
 
 func (p Provider) endpoint() (string, error) {
@@ -151,8 +152,11 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage struct {
-				PromptTokens int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				PromptTokensDetails struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
@@ -166,6 +170,7 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 		}
 		if ev.Usage.PromptTokens > 0 {
 			t.PromptTok, t.OutputTok = ev.Usage.PromptTokens, ev.Usage.CompletionTokens
+			t.CachedTok = ev.Usage.PromptTokensDetails.CachedTokens
 		}
 		for _, ch := range ev.Choices {
 			if ch.Delta.Content != "" {
@@ -310,8 +315,8 @@ func (p Provider) streamAnthropic(ctx context.Context, msgs []Message, tools []T
 		}
 		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		var ev struct {
-			Type  string `json:"type"`
-			Index int    `json:"index"`
+			Type         string `json:"type"`
+			Index        int    `json:"index"`
 			ContentBlock struct {
 				Type string `json:"type"`
 				ID   string `json:"id"`
@@ -324,8 +329,9 @@ func (p Provider) streamAnthropic(ctx context.Context, msgs []Message, tools []T
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
+				InputTokens          int `json:"input_tokens"`
+				OutputTokens         int `json:"output_tokens"`
+				CacheReadInputTokens int `json:"cache_read_input_tokens"`
 			} `json:"usage"`
 			Error struct {
 				Message string `json:"message"`
@@ -368,6 +374,9 @@ func (p Provider) streamAnthropic(ctx context.Context, msgs []Message, tools []T
 		case "message_start":
 			if ev.Usage.InputTokens > 0 {
 				t.PromptTok = ev.Usage.InputTokens
+			}
+			if ev.Usage.CacheReadInputTokens > 0 {
+				t.CachedTok = ev.Usage.CacheReadInputTokens
 			}
 		case "error":
 			if ev.Error.Message != "" {

@@ -140,6 +140,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/audit", g(s.auditList))
 	mux.HandleFunc("GET /api/ai/settings", g(s.aiSettings))
 	mux.HandleFunc("PUT /api/ai/settings", g(s.saveAISettings))
+	mux.HandleFunc("GET /api/ai/accounts", g(s.aiAccounts))
+	mux.HandleFunc("POST /api/ai/accounts", g(s.saveAIAccount))
+	mux.HandleFunc("DELETE /api/ai/accounts/{id}", g(s.deleteAIAccount))
+	mux.HandleFunc("POST /api/ai/accounts/{id}/reset", g(s.resetAIAccount))
 	mux.HandleFunc("GET /api/chat/sessions", g(s.chatSessions))
 	mux.HandleFunc("POST /api/chat/sessions", g(s.newChatSession))
 	mux.HandleFunc("DELETE /api/chat/sessions/{id}", g(s.deleteChatSession))
@@ -271,18 +275,19 @@ func (s *Server) hostByPath(r *http.Request) (store.Host, error) {
 }
 
 type stateResp struct {
-	Hosts        []store.HostView `json:"hosts"`
-	Stats        store.Stats      `json:"stats"`
-	RecentRuns   []store.Run      `json:"recentRuns"`
-	Approvals    []store.Approval `json:"approvals"`
-	Snippets     []store.Snippet  `json:"snippets"`
-	Server       store.ServerInfo `json:"server"`
-	AIConfigured bool             `json:"aiConfigured"`
-	AI           ai.SettingsView  `json:"ai"`
-	Masking      redact.Options   `json:"masking"`
-	MaskedCount  int              `json:"maskedCount"`
-	ReadOnlyAll  bool             `json:"readOnlyAll"`
-	Activity     []Event          `json:"activity"`
+	Hosts        []store.HostView      `json:"hosts"`
+	Stats        store.Stats           `json:"stats"`
+	RecentRuns   []store.Run           `json:"recentRuns"`
+	Approvals    []store.Approval      `json:"approvals"`
+	Snippets     []store.Snippet       `json:"snippets"`
+	Server       store.ServerInfo      `json:"server"`
+	AIConfigured bool                  `json:"aiConfigured"`
+	AI           ai.SettingsView       `json:"ai"`
+	AIAccounts   []store.AIAccountView `json:"aiAccounts"`
+	Masking      redact.Options        `json:"masking"`
+	MaskedCount  int                   `json:"maskedCount"`
+	ReadOnlyAll  bool                  `json:"readOnlyAll"`
+	Activity     []Event               `json:"activity"`
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
@@ -300,7 +305,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	info := store.ServerInfo{Version: s.Version, Started: s.Started, ReadOnly: roAll, Masking: maskOn}
 	writeJSON(w, 200, stateResp{
 		Hosts: hosts, Stats: stats, RecentRuns: runs, Approvals: apps, Snippets: snippets,
-		Server: info, AIConfigured: s.AI.Configured(), AI: s.AI.Settings(),
+		Server: info, AIConfigured: s.AI.Configured(), AI: s.AI.Settings(), AIAccounts: s.AI.AccountViews(),
 		Masking: s.Redact.Options(), MaskedCount: s.Redact.Count(),
 		ReadOnlyAll: roAll, Activity: s.Hub.Recent(),
 	})

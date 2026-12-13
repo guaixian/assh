@@ -571,7 +571,10 @@
     on('settings_changed', (d) => {
       if (d.section === 'masking') loadMasking().then(() => { if (S.page === 'masking') render(); });
       if (d.section === 'plugins') loadPlugins().then(() => { if (S.page === 'plugins') render(); });
-      if (d.section === 'ai') loadGateway().then(() => { if (S.page === 'gateway') render(); });
+      if (d.section === 'ai') loadGateway().then(() => {
+        if (S.page === 'gateway') render();
+        if (S.page === 'routing') refreshState(true);
+      });
     });
     on('mask_recorded', (d) => {
       if (!d || !d.id) return;
@@ -890,6 +893,67 @@
     };
     authSel?.addEventListener('change', sync);
     sync();
+  }
+
+  // ---------------------------------------------------------------- AI accounts
+  function openAccountForm(id) {
+    const a = rtAIAccounts().find((x) => x.id === id) || {};
+    const isEdit = !!id;
+    openModal(`
+      <div class="modal-head"><div><h2>${isEdit ? '编辑模型账号' : '添加模型账号'}</h2><div class="sub">额度窗口决定重置顺序；密钥只保存在本机，接口只返回掩码。</div></div><span class="spacer"></span><button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
+      <form data-form="account" data-id="${esc(id || '')}">
+        <div class="modal-body">
+          <div class="grid2">
+            <div class="field"><label>名称</label><input class="input" name="name" value="${esc(a.name || '')}" placeholder="Yan Yan" required></div>
+            <div class="field"><label>模型</label><input class="input" name="model" value="${esc(a.model || '')}" placeholder="deepseek-v4.1-flash" required></div>
+            <div class="field"><label>协议</label><select class="select" name="protocol">
+              <option value="openai" ${a.protocol !== 'anthropic' ? 'selected' : ''}>OpenAI 兼容</option>
+              <option value="anthropic" ${a.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages</option>
+            </select></div>
+            <div class="field"><label>接口地址</label><input class="input" name="baseUrl" value="${esc(a.baseUrl || '')}" placeholder="留空使用默认地址"></div>
+            <div class="field"><label>路由组</label><input class="input" name="group" value="${esc(a.group || '')}" placeholder="例如：DeepSeek V4.1 Flash"><div class="hint">网关按模型名或这里的分组匹配账号</div></div>
+            <div class="field"><label>额度窗口</label><select class="select" name="quotaWindow">
+              <option value="week" ${a.quotaWindow !== '5h' && a.quotaWindow !== 'month' ? 'selected' : ''}>周额度</option>
+              <option value="5h" ${a.quotaWindow === '5h' ? 'selected' : ''}>5 小时</option>
+              <option value="month" ${a.quotaWindow === 'month' ? 'selected' : ''}>月额度</option>
+            </select></div>
+            <div class="field"><label>额度上限（tokens）</label><input class="input" name="quotaLimit" type="number" min="0" step="1000" value="${a.quotaLimit || 0}"><div class="hint">0 表示未知；只影响使用百分比显示</div></div>
+            <div class="field"><label>优先级</label><input class="input" name="priority" type="number" value="${a.priority || 0}"><div class="hint">数字越小越先；重置时间相同时生效</div></div>
+          </div>
+          <div class="field" style="margin-top:12px"><label>API Key ${a.hasKey ? '（已保存，留空不变）' : ''}</label><input class="input" type="password" name="apiKey" autocomplete="new-password" placeholder="${a.hasKey ? '已保存，输入新 Key 可替换' : 'sk-…'}"></div>
+          <div class="row wrap" style="margin-top:14px;gap:18px">
+            <label class="check"><input type="checkbox" name="enabled" ${a.enabled !== false ? 'checked' : ''}>启用这个账号</label>
+            ${a.hasKey ? '<label class="check"><input type="checkbox" name="clearKey">清除已保存的 Key</label>' : ''}
+          </div>
+        </div>
+        <div class="modal-foot">${isEdit ? `<button type="button" class="btn ghost danger" data-act="ai-acct-delete" data-id="${esc(id)}">删除</button>` : ''}<span class="spacer"></span><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">${isEdit ? '保存' : '添加'}</button></div>
+      </form>`);
+  }
+  async function handleAccountSubmit(form) {
+    const fd = new FormData(form);
+    const body = {
+      id: form.dataset.id || '',
+      name: String(fd.get('name') || '').trim(),
+      model: String(fd.get('model') || '').trim(),
+      protocol: String(fd.get('protocol') || 'openai'),
+      baseUrl: String(fd.get('baseUrl') || '').trim(),
+      group: String(fd.get('group') || '').trim(),
+      quotaWindow: String(fd.get('quotaWindow') || 'week'),
+      quotaLimit: Number(fd.get('quotaLimit') || 0),
+      priority: Number(fd.get('priority') || 0),
+      enabled: fd.get('enabled') != null,
+      clearKey: fd.get('clearKey') != null,
+    };
+    const key = String(fd.get('apiKey') || '').trim();
+    if (key) body.apiKey = key;
+    try {
+      await api('/ai/accounts', { method: 'POST', body });
+      toast(body.id ? '账号已保存' : '账号已添加', body.name, 'ok');
+      closeModal();
+      await refreshState(true);
+      if (S.page === 'routing' || S.page === 'settings') render();
+      if (S.page === 'gateway') { await loadGateway(); render(); }
+    } catch (e) { toast('保存失败', e.message, 'err'); }
   }
 
   // ---------------------------------------------------------------- import
@@ -1923,6 +1987,107 @@
       </li>`;
     }).join('');
   }
+  // ---------- AI accounts: quota-first routing ----------
+  const RT_AI_POLICY = '额度优先：成员的账号和 Key 统一排序。有余量的订阅中额度最先重置的排第一，以周额度为准；只有 5 小时额度的账号按 5 小时重置，排在更晚重置的周额度之前；月额度已来不及靠每周额度用完的按周重置；用到 90% 以上的，等其他都无法响应时才用；失败后休息中的排最后。';
+  function rtAIAccounts() { return (S.state?.aiAccounts || []).slice(); }
+  function rtWindowLabel(w) { return w === '5h' ? '5 小时' : w === 'month' ? '月额度' : '周额度'; }
+  function rtLeft(ms) {
+    ms = Number(ms) || 0;
+    if (ms <= 0) return '即将重置';
+    const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60;
+    if (h >= 24) return `${Math.floor(h / 24)} 天 ${h % 24} 小时`;
+    if (h > 0) return `${h} 小时 ${m} 分钟`;
+    return `${m} 分钟`;
+  }
+  function rtWhen(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '—';
+    const now = new Date(), p = (n) => String(n).padStart(2, '0');
+    const hm = p(d.getHours()) + ':' + p(d.getMinutes());
+    if (d.toDateString() === now.toDateString()) return '今天 ' + hm;
+    if (d.toDateString() === new Date(now.getTime() + 86400000).toDateString()) return '明天 ' + hm;
+    return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()] + ' ' + hm;
+  }
+  function rtRestWord(msg) {
+    if (!msg) return '失败后休息';
+    const s = String(msg);
+    if (/429|rate/i.test(s)) return '429 · 限流';
+    return trunc(s, 32);
+  }
+  function rtLastGw() {
+    const calls = S.gateway?.calls || [];
+    if (calls.length) return calls[0];
+    const live = (S.rt.live || []).filter((r) => r.kind === 'gateway' && r.call);
+    return live[0]?.call || null;
+  }
+  function rtAIStatsHTML(c) {
+    if (!c) return '';
+    const tok = (c.in || 0) + (c.out || 0);
+    return `<div class="rt-ai-stats">
+      <div><b>${dur(c.ms)}</b><span>耗时</span></div>
+      <div><b>${tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok}</b><span>Token</span></div>
+      <div><b>${c.ttftMs ? dur(c.ttftMs) : '—'}</b><span>首字耗时</span></div>
+      <div><b>${c.speed ? Math.round(c.speed) + ' token/秒' : '—'}</b><span>速度</span></div>
+      <div><b>${c.cache != null && c.cache >= 0 ? (c.cache * 100).toFixed(2) + '%' : '未知'}</b><span>缓存</span></div>
+    </div>`;
+  }
+  function rtAITraceHTML(c) {
+    if (!c) {
+      const first = rtAIAccounts()[0];
+      return `<div class="rt-ai-empty">${first
+        ? `还没有网关调用。下一个请求会先试 <b>${esc(first.name)}</b>（${esc(first.model)}），因为它的额度最先重置。`
+        : '还没有模型账号。点「添加账号」填一个，本地网关就会按额度优先路由。'}</div>`;
+    }
+    const steps = Array.isArray(c.trace) ? c.trace : [];
+    if (!steps.length) return `<div class="rt-ai-empty">这次请求没有留下路由轨迹。</div>`;
+    return `<ol class="rt-ai-trace">${steps.map((st) => `<li class="${esc(st.kind || 'why')}"><i></i><span>${esc(st.text)}</span></li>`).join('')}</ol>`;
+  }
+  function rtTok(c) {
+    const n = (c.in || 0) + (c.out || 0);
+    return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+  }
+  function rtAIAccountsHTML() {
+    const accts = rtAIAccounts();
+    if (!accts.length) return `<div class="rt-ai-empty">还没有模型账号。点右上角「添加账号」，或先在设置里填写默认模型。</div>`;
+    const calls = S.gateway?.calls || [];
+    return accts.map((a) => {
+      const call = calls.find((c) => c.account === a.name);
+      const usage = a.usage != null && a.usage >= 0 ? Math.round(a.usage * 100) : null;
+      const resting = !!a.resting;
+      const tone = resting ? 'rest' : usage != null && usage >= 90 ? 'hot' : 'ok';
+      const status = resting ? '休息中' : usage != null && usage >= 90 ? '接近用尽' : '可用';
+      return `<li class="rt-ai-acct ${tone}" data-id="${esc(a.id || '')}">
+        <span class="dot"></span>
+        <div class="who"><b>${esc(a.name)}</b><code>${esc(a.model)}</code><span class="pm-chip">${rtWindowLabel(a.quotaWindow)}</span>${a.group ? `<span class="pm-chip soft">${esc(a.group)}</span>` : ''}${call ? `<span class="recent">${dur(call.ms)} · ${rtTok(call)} tok${call.speed ? ' · ' + Math.round(call.speed) + ' t/s' : ''}${call.cache != null && call.cache >= 0 ? ' · 缓存 ' + (call.cache * 100).toFixed(0) + '%' : ''}</span>` : ''}</div>
+        <div class="quota">${usage != null
+          ? `<span class="bar"><i style="width:${Math.min(100, usage)}%"></i></span><em>${usage}%</em>`
+          : `<span class="bar unknown"><i></i></span><em>额度未知</em>`}</div>
+        <div class="reset">${resting
+          ? `<span class="warm">${esc(rtRestWord(a.lastError))} · ${esc(rtWhen(a.cooldownUntil))} 恢复 · 还有 ${esc(rtLeft(a.cooldownMs))}</span>`
+          : `<span>${esc(rtWhen(a.resetAt))} 重置${a.resetInMs > 0 ? ' · 还有 ' + esc(rtLeft(a.resetInMs)) : ''}</span>`}</div>
+        <span class="state">${status}</span>
+        <span class="acts">${a.id ? `<button class="text" data-act="ai-acct-edit" data-id="${esc(a.id)}">编辑</button><button class="text" data-act="ai-acct-reset" data-id="${esc(a.id)}">重置</button>` : ''}</span>
+      </li>`;
+    }).join('');
+  }
+  function rtAIHTML() {
+    const c = rtLastGw();
+    return `<div class="row-head">
+        <span class="label">模型账号</span>
+        <span class="pm-chip up">额度优先</span>
+        <span class="spacer"></span>
+        <span class="note">本地网关按额度优先选择账号</span>
+        <button class="text" data-act="ai-acct-add">添加账号</button>
+      </div>
+      <div class="rt-ai-policy">${RT_AI_POLICY}</div>
+      <ol class="rt-ai-list">${rtAIAccountsHTML()}</ol>
+      <div class="rt-ai-last">
+        <div class="row-head"><span class="label">最近一个请求是怎么路由的</span><span class="spacer"></span>${c ? `<span class="note">${esc(c.agent || '客户端')} · ${esc(clock(c.at))}</span>` : ''}</div>
+        ${rtAIStatsHTML(c)}
+        ${rtAITraceHTML(c)}
+      </div>`;
+  }
+
   function rtReqRow(r) {
     const s = rtSrc(r.source), tone = rtTone(r);
     return `<button class="rt-req ${tone} ${S.rt.sel === r.id ? 'on' : ''}" data-act="rt-select" data-id="${esc(r.id)}">
@@ -1946,6 +2111,7 @@
     const s = rtSrc(r.source), tone = rtTone(r);
     const run = r.run || S.rt.detail[r.id] || null;
     const host = rtHostByName(r.host);
+    const gw = r.call || {};
     const steps = [['入口', `${s.label} · ${clock(r.at)}`, 'ok']];
     if (r.kind === 'run') {
       const riskWord = r.risk === 'destructive' ? '破坏性' : r.risk === 'caution' ? '需确认' : '只读';
@@ -1961,7 +2127,15 @@
       steps.push(['终端会话', r.command === '关闭终端' ? '双向 PTY 已断开' : '双向 PTY 已连接', r.command === '关闭终端' ? 'muted' : 'ok']);
     } else if (r.kind === 'gateway') {
       steps.push(['脱敏', r.redacted ? `${r.redacted} 处已替换` : '未命中敏感内容', 'ok']);
-      steps.push(['本地模型', `${r.call?.model || '模型'}${r.durationMs ? ' · ' + dur(r.durationMs) : ''}`, tone]);
+      if (gw.account) steps.push(['账号', `${gw.account}${gw.group ? ' · ' + gw.group : ''}`, 'ok']);
+      steps.push(['本地模型', `${gw.model || '模型'}${r.durationMs ? ' · ' + dur(r.durationMs) : ''}`, tone]);
+      for (const st of (gw.trace || [])) {
+        if (st.kind === 'chosen') continue;
+        steps.push([st.kind === 'rest' ? '休息' : '决策', st.text, st.kind === 'rest' ? 'warn' : 'ok']);
+      }
+      if (gw.trace?.some((x) => x.kind === 'chosen')) {
+        steps.push(['完成', gw.trace.find((x) => x.kind === 'chosen').text, tone]);
+      }
     } else {
       steps.push(['事件', r.command, 'ok']);
     }
@@ -1970,10 +2144,15 @@
     const out = run ? [run.stdout, run.stderr].filter(Boolean).join('\n') : stream;
     let body;
     if (r.kind === 'gateway') {
-      const c = r.call || {};
-      body = esc(`${c.model || '模型'} · ${c.in || 0} in / ${c.out || 0} out · ${c.ms || 0}ms` +
-        ((c.kinds || []).length ? '\n脱敏类型：' + c.kinds.join('，') : '') +
-        (c.agent ? '\n客户端：' + c.agent : ''));
+      const c = gw;
+      const stats = [
+        `${c.model || '模型'} · ${c.in || 0} in / ${c.out || 0} out · ${c.ms || 0}ms`,
+        c.ttftMs ? `首字 ${c.ttftMs}ms · ${c.speed ? Math.round(c.speed) + ' token/秒' : ''}` : '',
+        c.cache != null && c.cache >= 0 ? `缓存命中 ${(c.cache * 100).toFixed(2)}%` : '缓存命中未知',
+        (c.kinds || []).length ? '脱敏类型：' + c.kinds.join('，') : '',
+        c.agent ? '客户端：' + c.agent : '',
+      ].filter(Boolean);
+      body = esc(stats.join('\n') + (c.prompt ? '\n\n请求：' + c.prompt : '') + (c.reply ? '\n\n回复：' + c.reply : ''));
     } else {
       body = out ? esc(out) : (r.status === 'running' ? '命令仍在执行，输出会实时出现在这里。' : '输出尚未读取。');
     }
@@ -2036,6 +2215,8 @@
     const vis = rtVisible(feed);
     const hosts = rtHosts();
     if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
+    const ai = $('#rtAI');
+    if (ai) ai.innerHTML = rtAIHTML();
     const srcs = $('#rtSrcs');
     if (srcs) srcs.innerHTML = rtSrcsHTML(feed);
     const accts = $('#rtAccts');
@@ -2292,6 +2473,8 @@
         <button class="text" data-act="nav-groups">路由分组 ›</button>
         <button class="text" data-act="nav-settings">设置 ›</button>
       </div>
+
+      <div class="section rt-ai" id="rtAI">${rtAIHTML()}</div>
 
       <section class="rt" id="rtStageWrap">
         <div class="rt-top">
@@ -2784,6 +2967,27 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
       if (bad) selectRouting(bad.id);
       else toast('没有失败请求', '最近一段时间内一切正常', 'ok');
     },
+    'ai-acct-add': () => openAccountForm(),
+    'ai-acct-edit': (el) => openAccountForm(el.dataset.id),
+    'ai-acct-reset': async (el) => {
+      try {
+        await api('/ai/accounts/' + encodeURIComponent(el.dataset.id) + '/reset', { method: 'POST', body: {} });
+        toast('额度已重置', '', 'ok');
+        await refreshState(true);
+        if (S.page === 'routing' || S.page === 'settings') render();
+      } catch (e) { toast('重置失败', e.message, 'err'); }
+    },
+    'ai-acct-delete': async (el) => {
+      const a = rtAIAccounts().find((x) => x.id === el.dataset.id);
+      if (!await confirmModal('删除账号', `将删除 <b>${esc(a?.name || '')}</b> 及其保存的 Key。`, '删除')) return;
+      try {
+        await api('/ai/accounts/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+        closeModal();
+        toast('已删除', a?.name || '', 'ok');
+        await refreshState(true);
+        if (S.page === 'routing' || S.page === 'settings') render();
+      } catch (e) { toast('删除失败', e.message, 'err'); }
+    },
     'host-add': () => openHostForm(),
     'host-edit': (el) => openHostForm(hostById(el.dataset.id)),
     'host-detail': (el) => openDrawer(el.dataset.id),
@@ -3218,6 +3422,7 @@ assh chat "检查所有服务器的磁盘并给出清理建议"</pre></div>
         else if (kind === 'ai') saveAISettings(form);
         else if (kind === 'security') saveSecurity(form);
         else if (kind === 'masking') saveMasking(form);
+        else if (kind === 'account') handleAccountSubmit(form);
       } catch (err) { toast('提交失败', err.message, 'err'); }
     });
 
