@@ -126,6 +126,7 @@ func (s *Server) callTool(req request) {
 	args, _ := json.Marshal(p.Arguments)
 	out, step := s.deps.AI.CallTool(context.Background(), p.Name, string(args), ai.ChatOptions{
 		Actor:       "mcp",
+		Via:         "mcp",
 		AutoApprove: s.deps.AutoApprove,
 	})
 	status, _ := step["status"].(string)

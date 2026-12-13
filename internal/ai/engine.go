@@ -138,6 +138,7 @@ type ChatOptions struct {
 	Emit        Emit
 	Approve     Approver
 	Actor       string // human | cli | mcp
+	Via         string // web | cli | mcp: the client that started the chat
 	AutoApprove bool   // --yes: approve everything
 }
 
@@ -591,7 +592,11 @@ func (e *Engine) runTool(ctx context.Context, name, argsJSON string, opt ChatOpt
 		if timeout > 5*time.Minute {
 			timeout = 5 * time.Minute
 		}
-		return e.execute(ctx, h, cmd, timeout, opt, "ai")
+		via := opt.Via
+		if via == "" {
+			via = "web"
+		}
+		return e.execute(ctx, h, cmd, timeout, opt, via)
 	case "read_file":
 		h, err := e.findHost(str("host"))
 		if err != nil {

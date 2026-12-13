@@ -45,7 +45,7 @@ type Run struct {
 	HostName   string    `json:"hostName"`
 	Command    string    `json:"command"`
 	Cwd        string    `json:"cwd,omitempty"`
-	Via        string    `json:"via"`    // web | ai | cli | mcp | plugin | schedule
+	Via        string    `json:"via"`    // web | cli | mcp | plugin | schedule
 	Risk       string    `json:"risk"`   // safe | caution | destructive
 	Actor      string    `json:"actor"`  // human | ai | system | plugin name
 	Status     string    `json:"status"` // running | success | failed | timeout | denied | error

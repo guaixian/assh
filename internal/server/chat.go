@@ -52,6 +52,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		Emit:    emit,
 		Approve: s.approvalForAI,
 		Actor:   "human",
+		Via:     "web",
 	})
 	if err != nil {
 		s.audit(r, "human", "chat.error", "", err.Error(), "")

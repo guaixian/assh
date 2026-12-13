@@ -201,7 +201,7 @@
     } else if (kind === 'approval_decided') {
       title = '审批已' + (data.status === 'approved' ? '通过' : '拒绝');
     }
-    return { id: 'ev' + Math.random().toString(36).slice(2), kind, ic: meta.ic, tone: meta.kind, title, sub, cmd, host, at: new Date().toISOString(), stream: '', runId: data.runId || data.id || '', status: data.status || '' };
+    return { id: 'ev' + Math.random().toString(36).slice(2), kind, ic: meta.ic, tone: meta.kind, title, sub, cmd, host, actor: data.actor || '', at: new Date().toISOString(), stream: '', runId: data.runId || data.id || '', status: data.status || '' };
   }
 
   function noteLive(kind, data) {
@@ -1809,20 +1809,17 @@
   // on the left, the local policy in the middle, and the servers a command
   // can land on to the right. The stage, the trace under it and the request
   // list all read the same records the rest of assh keeps.
+  // The three real clients. AI chat and the web terminal are modes inside
+  // the web app, and the gateway is a model endpoint rather than an SSH
+  // client, so they are not separate entry points here.
   const RT_SRC = {
     web: { label: '网页', color: 'var(--accent)', glyph: '▤' },
     cli: { label: 'CLI', color: 'var(--cyan)', glyph: '>_' },
-    ai: { label: 'AI', color: 'var(--violet)', glyph: '✳' },
     mcp: { label: 'MCP', color: 'var(--amber)', glyph: '◈' },
-    plugin: { label: '插件', color: 'var(--drift)', glyph: '⬡' },
-    schedule: { label: '定时', color: 'var(--muted)', glyph: '◷' },
-    terminal: { label: '终端', color: 'var(--green)', glyph: '▸' },
-    gateway: { label: '网关', color: 'var(--accent)', glyph: '⌁' },
-    system: { label: '系统', color: 'var(--muted)', glyph: '·' },
   };
   const RT_DEPTH = { all: '全部服务器', active: '仅活跃', online: '仅在线' };
   const RT_NS = 'http://www.w3.org/2000/svg';
-  function rtSrc(id) { return RT_SRC[id] || RT_SRC.system; }
+  function rtSrc(id) { return RT_SRC[id] || RT_SRC.web; }
   function rtDay(at) {
     const d = new Date(at);
     if (isNaN(d)) return '';
@@ -1847,6 +1844,14 @@
   }
   function rtName(name) { return S.rt.hide ? rtHiddenName(name) : (name || '本机'); }
   function rtAddr(h) { return S.rt.hide ? '••••••' : `${h.username}@${h.addr}:${h.port}`; }
+  function rtRunSource(r) {
+    const via = String(r.via || '').toLowerCase();
+    if (via === 'web' || via === 'cli' || via === 'mcp') return via;
+    // Older runs used via=ai for every chat command; the actor still says
+    // which client started it. Anything else came from the web console.
+    if (via === 'ai') return r.actor === 'cli' ? 'cli' : r.actor === 'mcp' ? 'mcp' : 'web';
+    return 'web';
+  }
   function rtRunReq(r) {
     // A live run_end carries no start time; take it from the run already in
     // state so the request keeps the time it was asked, not the time it ended.
@@ -1855,7 +1860,7 @@
       if (known) r = Object.assign({}, known, r);
     }
     return {
-      id: r.id, key: r.id, at: r.startedAt || r.at || r.endedAt || new Date().toISOString(), source: r.via || 'web', host: r.hostName,
+      id: r.id, key: r.id, at: r.startedAt || r.at || r.endedAt || new Date().toISOString(), source: rtRunSource(r), host: r.hostName,
       hostId: r.hostId, command: r.command, status: r.status, risk: r.risk,
       durationMs: r.durationMs, exitCode: r.exitCode, approvalId: r.approvalId,
       redacted: r.redacted, run: r, kind: 'run',
@@ -1866,26 +1871,17 @@
     if (req.kind !== 'run') return req.kind + '|' + (req.host || '') + '|' + bucket;
     return req.kind + '|' + (req.host || '') + '|' + (req.command || '') + '|' + bucket;
   }
-  function rtGwReq(c) {
-    const ok = !c.status || c.status === 'success';
-    return {
-      id: c.id, at: c.at, source: 'gateway', host: '本机', hostId: '',
-      command: `调用 ${c.model || '模型'}` + (c.masked ? ` · 脱敏 ${c.masked} 处` : ''),
-      status: ok ? 'success' : (c.status || 'error'), risk: '', durationMs: c.ms,
-      redacted: c.masked, kind: 'gateway', call: c,
-    };
-  }
   function rtFeed() {
     const map = new Map();
     for (const r of S.state?.recentRuns || []) map.set(r.id, rtRunReq(r));
-    for (const c of S.gateway?.calls || []) map.set('gw|' + c.id, rtGwReq(c));
     for (const r of S.rt.live || []) map.set(r.kind === 'run' ? r.id : rtKey(r), r);
     for (const ev of S.activity) {
       if (ev.kind.startsWith('run_') || ev.kind === 'hosts_changed' || ev.kind === 'approval_decided') continue;
       if (!['terminal', 'approval', 'host_probe'].includes(ev.kind)) continue;
       const terminalCmd = /已断开/.test(ev.title || '') ? '关闭终端' : '打开终端';
       const req = {
-        id: ev.id, at: ev.at, source: ev.kind === 'terminal' ? 'terminal' : 'system',
+        id: ev.id, at: ev.at,
+        source: ev.kind === 'approval' ? (ev.actor === 'cli' ? 'cli' : ev.actor === 'mcp' ? 'mcp' : 'web') : 'web',
         host: ev.host || '本机', hostId: '',
         command: ev.kind === 'terminal' ? terminalCmd : (ev.cmd || ev.title),
         status: ev.kind === 'approval' ? 'pending' : 'info', risk: ev.sub || '',
@@ -1941,7 +1937,7 @@
   }
   function rtCaption(feed) {
     const r = feed[0];
-    if (!r) return '等待第一条请求。网页、CLI、AI、MCP 与终端的每一次交互都会经过这里。';
+    if (!r) return '等待第一条请求。网页、CLI 与 MCP 的每一次交互都会经过这里。';
     const s = rtSrc(r.source);
     const host = rtName(r.host || '本机');
     if (r.status === 'running') return `${s.label} 的请求正在送往 ${host}…`;
@@ -1955,7 +1951,7 @@
   }
   function rtSrcsHTML(feed) {
     const counts = rtSourceCounts(feed);
-    const ids = [...new Set(['web', 'cli', 'ai', 'mcp', 'gateway', 'terminal', ...Object.keys(counts)])];
+    const ids = ['web', 'cli', 'mcp'];
     return ids.map((id) => {
       const s = rtSrc(id);
       const n = counts[id] || 0;
@@ -2078,6 +2074,7 @@
         <span class="spacer"></span>
         <span class="note">本地网关按额度优先选择账号</span>
         <button class="text" data-act="ai-acct-add">添加账号</button>
+        <button class="text" data-act="nav" data-page="gateway">网关调用 ›</button>
       </div>
       <div class="rt-ai-policy">${RT_AI_POLICY}</div>
       <ol class="rt-ai-list">${rtAIAccountsHTML()}</ol>
@@ -2252,7 +2249,8 @@
     } else if (kind === 'terminal' || kind === 'approval' || kind === 'host_probe') {
       entry = {
         id: 'ev' + Math.random().toString(36).slice(2), at: new Date().toISOString(),
-        source: kind === 'terminal' ? 'terminal' : 'system', host: data.hostName || data.host || '',
+        source: kind === 'approval' ? (data.actor === 'cli' ? 'cli' : data.actor === 'mcp' ? 'mcp' : 'web') : 'web',
+        host: data.hostName || data.host || '',
         hostId: data.hostId || '',
         command: kind === 'terminal' ? (data.state === 'open' ? '打开终端' : '关闭终端')
           : kind === 'approval' ? (data.command || '等待审批') : '采集服务器信息',
@@ -2482,7 +2480,7 @@
             <div class="rt-what">现在：<b>${S.rt.group ? esc(S.rt.group) : S.rt.source ? rtSrc(S.rt.source).label + ' 入口' : '全部入口与服务器'}</b>${S.rt.group ? ' · ' + hosts.length + ' 台服务器' : ''}</div>
             <button class="text rt-depth" data-act="rt-depth" title="改变舞台上显示的服务器">${depth} <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button>
           </div>
-          <p class="rt-mode">网页、CLI、AI、MCP 与终端的请求先在本机分类、审批与脱敏，再沿 SSH 落到服务器；每一次失败与改道都留在这里。</p>
+          <p class="rt-mode">网页、CLI 与 MCP 的请求先在本机分类、审批与脱敏，再沿 SSH 落到服务器；AI 对话与网页终端也归到发起它的客户端。</p>
         </div>
         <div id="rtReplaySlot">${routingReplayHTML()}</div>
         <div class="rt-stage" id="rtStage">
