@@ -103,11 +103,10 @@ jobs:
 
           if [ "$GOOS" = "windows" ]; then
             (cd stage && zip -qr "../$stage.zip" "$stage")
-            mv "$stage.zip" "asset-$stage.zip"
-            echo "assh_asset=asset-$stage.zip" >> "$GITHUB_ENV"
+            echo "assh_asset=$stage.zip" >> "$GITHUB_ENV"
           else
-            tar -C stage -czf "asset-$stage.tar.gz" "$stage"
-            echo "assh_asset=asset-$stage.tar.gz" >> "$GITHUB_ENV"
+            tar -C stage -czf "$stage.tar.gz" "$stage"
+            echo "assh_asset=$stage.tar.gz" >> "$GITHUB_ENV"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -274,6 +273,11 @@ jobs:
         with:
           path: release
           merge-multiple: true
+      - name: Replace an older release for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release delete "$TAG" --yes || true
       - name: Add SHA-256 checksums
         shell: bash
         run: |
