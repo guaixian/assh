@@ -332,7 +332,7 @@ a:hover { text-decoration: underline; }
 .searchbox:focus-within { background: var(--card); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .searchbox input { background: none; border: 0; outline: none; font-size: 12.5px; width: 100%; min-width: 60px; color: var(--fg); }
 .searchbox .si { color: var(--faint); font-size: 12px; }
-.code-inline { font-family: var(--code); font-size: 10.5px; background: var(--pill); padding: 1px 5px; border-radius: 4px; }
+.code-inline { font-family: var(--code); font-size: 10.5px; background: var(--pill); padding: 1px 5px; border-radius: 4px; max-width: 100%; overflow-wrap: anywhere; }
 .out-block { background: var(--term-bg); color: var(--term-fg); border-radius: 9px; padding: 11px 13px; font-family: var(--code); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow: auto; margin: 0; }
 .out-block.err { color: #f0a5a0; }
 .divider { height: 1px; background: var(--line-2); margin: 12px 0; }
@@ -408,9 +408,9 @@ a:hover { text-decoration: underline; }
 .drawer-back { position: fixed; inset: 0; z-index: 180; background: rgba(14, 16, 24, .35); backdrop-filter: blur(2px); animation: fade-in .18s both; }
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(780px, 96vw); background: var(--card); border-left: 1px solid var(--line); z-index: 181; display: flex; flex-direction: column; box-shadow: var(--shadow); animation: slideIn .26s var(--ease) both; }
 @keyframes slideIn { from { transform: translateX(26px); opacity: .4; } to { transform: none; opacity: 1; } }
-.drawer-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line-2); }
+.drawer-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line-2); }
 .drawer-head .dh-title { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; }
-.drawer-body { flex: 1; overflow: auto; padding: 14px 16px 24px; }
+.drawer-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 16px 24px; }
 .tabs { display: inline-flex; gap: 1px; background: var(--pill); padding: 2px; border-radius: 8px; margin: 0 0 14px; overflow: auto; }
 .tab { border: 0; background: none; border-radius: 6px; padding: 4px 10px; font-size: 12px; color: var(--ctl-fg); transition: background .14s, color .14s; white-space: nowrap; }
 .tab.on { background: var(--card); color: var(--fg); box-shadow: var(--seg-edge); font-weight: 500; }
@@ -709,15 +709,24 @@ button.pm-chip:hover:not(:disabled) { background: var(--pill-hover); }
 .modal { width: min(620px, 100%); max-height: min(86vh, 900px); background: var(--card); border-radius: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; animation: popIn .26s var(--ease) both; border: 1px solid var(--line); }
 @keyframes popIn { from { opacity: 0; transform: translateY(10px) scale(.975); } to { opacity: 1; transform: none; } }
 .modal.wide { width: min(880px, 100%); }
-.modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 17px 11px; border-bottom: 1px solid var(--line-2); }
+.modal-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 14px 17px 11px; border-bottom: 1px solid var(--line-2); }
 .modal-head h2 { margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; }
 .modal-head .sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
-.modal-body { padding: 15px 17px; overflow: auto; }
-.modal-foot { padding: 11px 17px; border-top: 1px solid var(--line-2); display: flex; align-items: center; gap: 8px; background: var(--card-2); }
+.modal-body { flex: 1 1 auto; min-height: 0; padding: 15px 17px; overflow: auto; }
+/* Forms wrap the body and foot, so they become the flex column that lets
+   the body scroll instead of pushing the save buttons past the sheet edge. */
+.modal > form { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.modal > form > .modal-body { flex: 1 1 auto; min-height: 0; }
+.modal-foot { flex: none; padding: 11px 17px; border-top: 1px solid var(--line-2); display: flex; align-items: center; gap: 8px; background: var(--card-2); }
 .modal-foot .spacer { flex: 1; }
 
 /* ---------- activity rail ---------- */
 .activity { position: fixed; z-index: 90; top: 0; right: 0; bottom: 0; width: var(--act-w); max-width: 94vw; background: var(--card); border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; box-shadow: -12px 0 40px rgba(20, 22, 30, .12); transform: translateX(100%); opacity: 0; pointer-events: none; transition: transform .28s var(--ease), opacity .2s; }
+/* Below the column breakpoint the rail is a drawer: dim the work behind it
+   and let a click outside close it, so a covered control never feels broken. */
+.activity-back { position: fixed; inset: 0; z-index: 89; background: rgba(14, 16, 24, .28); opacity: 0; pointer-events: none; transition: opacity .22s; }
+body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
+@media (min-width: 1101px) { .activity-back { display: none; } }
 .activity.on { transform: none; opacity: 1; pointer-events: auto; }
 /* On a wide screen the rail is a column, not a lid over the work: give it
    its own room so page controls on the right stay visible and clickable. */
@@ -750,7 +759,7 @@ button.pm-chip:hover:not(:disabled) { background: var(--pill-hover); }
 
 /* ---------- toast ---------- */
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 300; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
-.toast { pointer-events: auto; display: flex; gap: 9px; align-items: flex-start; min-width: 250px; max-width: 370px; background: var(--pop-bg); backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; box-shadow: var(--shadow); animation: toastIn .28s var(--ease) both; }
+.toast { pointer-events: none; display: flex; gap: 9px; align-items: flex-start; min-width: 250px; max-width: 370px; background: var(--pop-bg); backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; box-shadow: var(--shadow); animation: toastIn .28s var(--ease) both; }
 .toast.out { animation: toastOut .22s ease-in both; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
 @keyframes toastOut { to { opacity: 0; transform: translateY(6px) scale(.98); } }
@@ -820,6 +829,10 @@ button.pm-chip:hover:not(:disabled) { background: var(--pill-hover); }
   .app { padding-left: 0; }
   .sidebar { width: 232px; transform: translateX(-100%); transition: transform .24s var(--ease); box-shadow: var(--shadow); background: var(--bg); }
   body.menu .sidebar { transform: none; }
+  /* The narrow-screen menu is a drawer too: dim the page and let a tap
+     outside put it away, instead of leaving controls hidden behind it. */
+  .menu-back { position: fixed; inset: 0; z-index: 29; background: rgba(14, 16, 24, .28); opacity: 0; pointer-events: none; transition: opacity .22s; }
+  body.menu .menu-back { opacity: 1; pointer-events: auto; }
   .only-narrow { display: inline-flex; }
   .top { padding-left: 10px; }
   .chat-shell { grid-template-columns: 1fr; height: calc(100vh - var(--top-h) - 52px); }

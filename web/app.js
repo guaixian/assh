@@ -2198,6 +2198,10 @@
       rp.timer = setTimeout(step, 1400 / rp.speed);
     };
     step();
+    // The replay controls live near the top of the routing stage while the
+    // button that starts them sits beside the request list further down.
+    // Bring the panel into view so starting a replay visibly does something.
+    requestAnimationFrame(() => $('#rtReplay')?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   }
   function stopReplay(keep) {
     const rp = S.rt.replay;
@@ -3017,6 +3021,8 @@
     closePalette();
     closeModal();
     closeDrawer();
+    document.body.classList.remove('menu');
+    if (S.activityOpen && window.innerWidth <= 1100) setActivity(false, false);
     const prevPage = S.page;
     const { page, arg } = parseHash();
     // xterm owns a detached DOM node; do not keep a dead terminal around when
@@ -3298,6 +3304,7 @@
         if (S.palette.open) { e.preventDefault(); closePalette(); return; }
         if ($('#modalRoot')?.firstChild) { e.preventDefault(); closeModal(); return; }
         if (S.drawer) { e.preventDefault(); closeDrawer(); return; }
+        if (S.activityOpen) { e.preventDefault(); setActivity(false); return; }
         if (document.body.classList.contains('menu')) document.body.classList.remove('menu');
         return;
       }
@@ -3323,14 +3330,28 @@
       document.body.classList.remove('menu');
       navigate(b.dataset.page);
     });
-    $('#paletteBtn')?.addEventListener('click', () => { if (S.palette.open) closePalette(); else openPalette(); });
-    $('#menuBtn')?.addEventListener('click', () => document.body.classList.toggle('menu'));
-    $('#activityBtn')?.addEventListener('click', () => setActivity(!S.activityOpen));
-    $('#activityBtnFoot')?.addEventListener('click', () => { setActivity(true); });
+    $('#paletteBtn')?.addEventListener('click', () => { document.body.classList.remove('menu'); if (S.palette.open) closePalette(); else openPalette(); });
+    $('#menuBtn')?.addEventListener('click', () => {
+      if (S.activityOpen && window.innerWidth <= 1100) setActivity(false, false);
+      document.body.classList.toggle('menu');
+    });
+    $('#menuBack')?.addEventListener('click', () => document.body.classList.remove('menu'));
+    $('#activityBtn')?.addEventListener('click', () => {
+      if (!S.activityOpen) document.body.classList.remove('menu');
+      setActivity(!S.activityOpen);
+    });
+    $('#activityBtnFoot')?.addEventListener('click', () => { document.body.classList.remove('menu'); setActivity(true); });
+    $('#activityBack')?.addEventListener('click', () => setActivity(false));
     $('#activityClose')?.addEventListener('click', () => setActivity(false));
     $('#palette')?.addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
     window.addEventListener('hashchange', route);
-    window.addEventListener('resize', () => requestAnimationFrame(moveNavHl));
+    window.addEventListener('resize', () => {
+      requestAnimationFrame(moveNavHl);
+      if (window.innerWidth <= 1100 && S.activityOpen) setActivity(false, false);
+      // Coming back to a wide window restores the column the reader had open.
+      if (window.innerWidth > 1100 && !S.activityOpen && localStorage.getItem('assh.activity') === '1') setActivity(true, false);
+      if (window.innerWidth > 900) document.body.classList.remove('menu');
+    });
     window.addEventListener('beforeunload', () => disposeTerminal());
   }
 
@@ -3345,7 +3366,8 @@
     setTimeout(() => wagLogo(), 650);
     const savedActivity = localStorage.getItem('assh.activity');
     const wide = window.innerWidth > 1240;
-    setActivity(savedActivity == null ? wide : savedActivity === '1');
+    const wantActivity = savedActivity == null ? wide : savedActivity === '1';
+    setActivity(wantActivity && window.innerWidth > 1100, false);
     connectEvents();
     await refreshState(false);
     // Prefetch chat sessions quietly so pages are warm.
@@ -3359,9 +3381,9 @@
 
   // persist activity rail state
   const _setActivity = setActivity;
-  setActivity = function (open) {
+  setActivity = function (open, save = true) {
     _setActivity(open);
-    localStorage.setItem('assh.activity', open ? '1' : '0');
+    if (save) localStorage.setItem('assh.activity', open ? '1' : '0');
   };
 
   boot();
