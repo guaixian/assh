@@ -327,18 +327,26 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cmd := "systemctl " + in.Action + " " + in.Service
-	verdict := policy.Classify(cmd)
+	verdict, err := s.guardCommand(h, cmd)
+	if err != nil {
+		writeErr(w, 403, err.Error())
+		return
+	}
 	if in.Action == "status" {
 		verdict = policy.Verdict{Level: policy.Safe, Reason: "只读服务状态查询"}
 	}
 	if !in.Approved && policy.NeedsApproval(verdict.Level) {
-		ap := &store.Approval{ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: cmd,
-			Risk: string(verdict.Level), Reason: verdict.Reason, Actor: "human", Status: "pending"}
-		_ = s.DB.SaveApproval(ap)
-		s.PendingWeb.put(ap.ID, &execIntent{Host: h, Command: cmd, Timeout: 90 * time.Second})
-		s.Hub.Publish("approval", ap)
-		writeJSON(w, 202, map[string]any{"approval": ap})
-		return
+		if s.autoApprove() {
+			s.audit(r, "human", "approval.auto", h.ID, cmd, string(verdict.Level))
+		} else {
+			ap := &store.Approval{ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: cmd,
+				Risk: string(verdict.Level), Reason: verdict.Reason, Actor: "human", Status: "pending"}
+			_ = s.DB.SaveApproval(ap)
+			s.PendingWeb.put(ap.ID, &execIntent{Host: h, Command: cmd, Timeout: 90 * time.Second})
+			s.Hub.Publish("approval", ap)
+			writeJSON(w, 202, map[string]any{"approval": ap})
+			return
+		}
 	}
 	runID := s.execAsync(h, cmd, 90*time.Second, "web", "human", "")
 	writeJSON(w, 202, map[string]any{"runId": runID})

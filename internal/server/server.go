@@ -278,6 +278,7 @@ type stateResp struct {
 	Masking      redact.Options   `json:"masking"`
 	MaskedCount  int              `json:"maskedCount"`
 	ReadOnlyAll  bool             `json:"readOnlyAll"`
+	ApprovalMode string           `json:"approvalMode"`
 	Activity     []Event          `json:"activity"`
 }
 
@@ -298,7 +299,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		Hosts: hosts, Stats: stats, RecentRuns: runs, Approvals: apps, Snippets: snippets,
 		Server: info, AIConfigured: s.AI.Configured(), AI: s.AI.Settings(),
 		Masking: s.Redact.Options(), MaskedCount: s.Redact.Count(),
-		ReadOnlyAll: roAll, Activity: s.Hub.Recent(),
+		ReadOnlyAll: roAll, ApprovalMode: s.approvalMode(), Activity: s.Hub.Recent(),
 	})
 }
 

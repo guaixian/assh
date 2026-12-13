@@ -74,7 +74,7 @@
     activityOpen: false,
     hostLive: {},
     rt: { sel: '', pin: false, day: '', depth: 'all', group: '', source: '', hide: false, live: [], detail: {}, loading: {}, paths: {}, replay: null, replaySpeed: 1, bodies: false },
-    live: { series: Array.from({ length: 60 }, () => ({ e: 0, c: 0 })), events: 0, cmds: 0, total: 0, seeded: false, timer: 0, wagTimer: 0, lastWag: 0 },
+    live: { series: Array.from({ length: 60 }, () => ({ e: 0, c: 0 })), events: 0, cmds: 0, total: 0, seeded: false, timer: 0, wagTimer: 0, lastWag: 0, statePoll: 0 },
     palette: { open: false, idx: 0, items: [] },
     evRuns: new Map(),
   };
@@ -142,7 +142,7 @@
     openModal(html);
     $('.modal', $('#modalRoot'))?.classList.add('wide');
   }
-  function closeModal() { const r = $('#modalRoot'); if (r) r.innerHTML = ''; }
+  function closeModal() { S.approvalSeq = (S.approvalSeq || 0) + 1; const r = $('#modalRoot'); if (r) r.innerHTML = ''; }
 
   function confirmModal(title, body, okLabel = '确认', danger = true) {
     return new Promise((resolve) => {
@@ -274,6 +274,25 @@
       if (a.id) x.approvals.add(a.id);
     }
     for (const x of Object.values(S.hostLive)) x.state = liveState(x);
+    updateApprovalBadge();
+  }
+
+  // A standing place to confirm: the topbar shield appears as soon as a
+  // request is waiting, and stays as a quiet mode light when auto-accept is on.
+  function approvalMode() {
+    return (S.settings?.approvalMode || S.state?.approvalMode) === 'auto' ? 'auto' : 'ask';
+  }
+  function updateApprovalBadge() {
+    const n = (S.approvals || []).length;
+    const auto = approvalMode() === 'auto';
+    const b = $('#approvalsBtn');
+    if (!b) return;
+    b.hidden = n === 0 && !auto;
+    b.classList.toggle('auto', auto && n === 0);
+    b.title = n ? `${n} 个写操作等待审批` : auto ? '自动接受已开启 · 点击管理' : '审批队列';
+    b.setAttribute('aria-label', b.title);
+    const c = $('#approvalCount');
+    if (c) { c.hidden = n === 0; c.textContent = n > 9 ? '9+' : String(n); }
   }
 
   function pushActivity(kind, data) {
@@ -447,6 +466,8 @@
 
   // ---------------------------------------------------------------- data
   async function refreshState(soft = false) {
+    if (S.refreshing) return;
+    S.refreshing = true;
     try {
       const st = await api('/state');
       S.state = st;
@@ -467,7 +488,19 @@
       }
     } catch (e) {
       if (!soft) toast('无法连接服务', e.message, 'err');
+    } finally {
+      S.refreshing = false;
     }
+  }
+  // CLI and MCP run in other processes and share only the local database, so
+  // their new requests and approvals can arrive without an SSE frame. A quiet
+  // poll keeps routing and the approval badge honest while the tab is awake.
+  function startStatePoll() {
+    if (S.live.statePoll) return;
+    S.live.statePoll = setInterval(() => {
+      if (document.hidden) return;
+      refreshState(true);
+    }, 8000);
   }
 
   function debounce(fn, ms = 300) {
@@ -516,15 +549,19 @@
     on('approval', (d) => {
       pushActivity('approval', d);
       if (!S.approvals.some((a) => a.id === d.id)) S.approvals.unshift(d);
-      toast('需要审批', `${d.hostName || ''} · ${trunc(d.command || '', 60)}`, 'warn');
+      updateApprovalBadge();
+      toast('需要审批', `${d.hostName || ''} · ${trunc(d.command || '', 60)}　点右上角盾牌处理`, 'warn');
       if (S.page === 'chat') { S.chat.pendingApproval = d; renderChatMessages(); }
       if (S.page === 'overview' || S.page === 'hosts') render();
+      if ($('#modalRoot .modal.approval-inbox')) openApprovals();
       const dot = $('#activityDot'); if (dot) dot.hidden = false;
     });
     on('approval_decided', (d) => {
       pushActivity('approval_decided', d);
       S.approvals = S.approvals.filter((a) => a.id !== d.id);
+      updateApprovalBadge();
       refreshSoon();
+      if ($('#modalRoot .modal.approval-inbox')) { if (S.approvals.length) openApprovals(); else closeModal(); }
       if (S.page === 'routing') rtRefresh();
     });
     on('hosts_changed', () => { pushActivity('hosts_changed', {}); refreshSoon(); });
@@ -571,6 +608,10 @@
     on('chat_done', () => { /* final message is handled by the POST response */ });
     on('settings_changed', (d) => {
       if (d.section === 'masking') loadMasking().then(() => { if (S.page === 'masking') render(); });
+      if (d.section === 'security') {
+        loadSettings().then(() => { if (S.page === 'settings') render(); updateApprovalBadge(); });
+        refreshSoon();
+      }
       if (d.section === 'plugins') loadPlugins().then(() => { if (S.page === 'plugins') render(); });
     });
     on('mask_recorded', (d) => {
@@ -656,11 +697,12 @@
     return `<div class="empty-state"><div class="es-ic">${icon}</div><b>${esc(title)}</b><p>${esc(body)}</p>${action ? `<div class="text">${action}</div>` : ''}</div>`;
   }
   function approveRow(a) {
+    const from = a.actor === 'cli' ? 'CLI' : a.actor === 'mcp' ? 'MCP' : '网页';
     return `<div class="row approval-row">
       <span class="risk ${esc(a.risk)}">${a.risk === 'destructive' ? '破坏性' : '需确认'}</span>
-      <div class="who"><div class="name mono">${esc(a.command)}</div><div class="sub">${esc(a.hostName || '')} · ${esc(a.reason || '')}</div></div>
+      <div class="who"><div class="name mono">${esc(a.command)}</div><div class="sub">${esc(a.hostName || '')} · ${from}${a.reason ? ' · ' + esc(a.reason) : ''}${a.createdAt ? ' · ' + ago(a.createdAt) : ''}</div></div>
       <button class="text" data-act="approval-deny" data-id="${a.id}">拒绝</button>
-      <button class="text primary" data-act="approval-ok" data-id="${a.id}">批准</button>
+      <button class="text primary" data-act="approval-ok" data-id="${a.id}">接受</button>
     </div>`;
   }
   function statRow(label, value, meta, tone) {
@@ -1792,6 +1834,23 @@
     if (via === 'ai') return r.actor === 'cli' ? 'cli' : r.actor === 'mcp' ? 'mcp' : 'web';
     return 'web';
   }
+  function rtApprovalId(r) {
+    if (r && r.approvalId) return r.approvalId;
+    if (r && r.kind === 'approval') return r.ev?.approvalId || r.ev?.runId || '';
+    return '';
+  }
+  // A pending approval in the request list may predate a page reload, where
+  // the activity event has no id. Fall back to the command and host so the
+  // row still offers a real accept button.
+  function rtPendingApproval(r) {
+    const list = S.approvals || [];
+    const id = rtApprovalId(r);
+    if (id) {
+      const hit = list.find((a) => a.id === id);
+      if (hit) return hit;
+    }
+    return list.find((a) => a.command === r.command && (!a.hostName || a.hostName === r.host)) || null;
+  }
   function rtRunReq(r) {
     // A live run_end carries no start time; take it from the run already in
     // state so the request keeps the time it was asked, not the time it ended.
@@ -1825,6 +1884,7 @@
         host: ev.host || '本机', hostId: '',
         command: ev.kind === 'terminal' ? terminalCmd : (ev.cmd || ev.title),
         status: ev.kind === 'approval' ? 'pending' : 'info', risk: ev.sub || '',
+        approvalId: ev.kind === 'approval' ? (ev.approvalId || ev.runId || '') : '',
         durationMs: 0, kind: ev.kind, ev,
       };
       req.key = rtKey(req);
@@ -1877,7 +1937,7 @@
   }
   function rtCaption(feed) {
     const r = feed[0];
-    if (!r) return '等待第一条请求。网页、CLI 与 MCP 的每一次交互都会经过这里。';
+    if (!r) return '等待第一条请求。入口会在首次使用时出现，所有交互都经过本机策略。';
     const s = rtSrc(r.source);
     const host = rtName(r.host || '本机');
     if (r.status === 'running') return `${s.label} 的请求正在送往 ${host}…`;
@@ -1889,9 +1949,19 @@
     for (const r of feed) c[r.source] = (c[r.source] || 0) + 1;
     return c;
   }
+  // The entrance nodes follow the selected day: a client shows up once it has
+  // carried a request in the window the reader is looking at, and not before.
+  function rtWindowFeed(feed) {
+    return S.rt.day ? feed.filter((r) => rtDay(r.at) === S.rt.day) : feed;
+  }
   function rtSrcsHTML(feed) {
     const counts = rtSourceCounts(feed);
-    const ids = ['web', 'cli', 'mcp'];
+    // Only entrances that have actually carried a request earn a node. A new
+    // client appears as soon as its first request arrives, and never before.
+    const ids = ['web', 'cli', 'mcp'].filter((id) => (counts[id] || 0) > 0);
+    if (!ids.length) {
+      return `<div class="rt-src-idle"><span class="rt-ic" aria-hidden="true">◌</span><b>等待请求</b><small>网页、CLI 或 MCP 用过之后，入口会实时出现在这里。</small></div>`;
+    }
     return ids.map((id) => {
       const s = rtSrc(id);
       const n = counts[id] || 0;
@@ -1966,6 +2036,7 @@
     const stream = S.evRuns.get(r.id)?.stream || '';
     const out = run ? [run.stdout, run.stderr].filter(Boolean).join('\n') : stream;
     const body = out ? esc(out) : (r.status === 'running' ? '命令仍在执行，输出会实时出现在这里。' : '输出尚未读取。');
+    const pend = rtPendingApproval(r);
     if (r.kind === 'run' && r.status !== 'running' && !run && !S.rt.detail[r.id] && !S.rt.loading[r.id]) queueMicrotask(() => loadRunDetail(r.id));
     return `<div class="rt-log-head">
       <span class="rt-lh-src" style="--agent:${s.color}"><i></i>${s.label}</span>
@@ -1975,6 +2046,7 @@
       <span class="pill ${tone}">${rtStatusOf(r)}</span>
       <span class="note">${r.durationMs ? dur(r.durationMs) : clock(r.at)}</span>
       <button class="text" data-act="rt-bodies">${S.rt.bodies ? '收起' : '请求 / 响应'}</button>
+      ${pend ? `<button class="text" data-act="approval-deny" data-id="${esc(pend.id)}">拒绝</button><button class="text primary" data-act="approval-ok" data-id="${esc(pend.id)}">接受</button>` : ''}
       ${r.kind === 'run' ? `<button class="text" data-act="open-run" data-id="${esc(r.id)}">历史详情</button>` : ''}
     </div>
     <ol class="rt-steps">${stepHTML}</ol>
@@ -2022,11 +2094,13 @@
   function rtRefresh(spawn) {
     if (S.page !== 'routing') return;
     const feed = rtFeed();
+    const srcFeed = rtWindowFeed(feed);
+    if (S.rt.source && !((rtSourceCounts(srcFeed)[S.rt.source] || 0) > 0)) S.rt.source = '';
     const vis = rtVisible(feed);
     const hosts = rtHosts();
     if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
     const srcs = $('#rtSrcs');
-    if (srcs) srcs.innerHTML = rtSrcsHTML(feed);
+    if (srcs) srcs.innerHTML = rtSrcsHTML(srcFeed);
     const accts = $('#rtAccts');
     if (accts) accts.innerHTML = rtAcctsHTML(vis, hosts);
     const stats = $('#rtStats');
@@ -2067,6 +2141,7 @@
           : kind === 'approval' ? (data.command || '等待审批') : '采集服务器信息',
         status: kind === 'approval' ? 'pending' : (kind === 'terminal' && data.state === 'closed' ? 'info' : 'success'),
         kind, ev: data, risk: data.risk || '', durationMs: 0,
+        approvalId: kind === 'approval' ? (data.id || data.approvalId || '') : '',
       };
       S.rt.live.unshift(entry);
     }
@@ -2268,6 +2343,10 @@
 
   function viewRouting() {
     const feed = rtFeed();
+    const srcFeed = rtWindowFeed(feed);
+    // A filter can only point at an entrance that still has traffic. When the
+    // last CLI request rolls out of the window, its chip goes with it.
+    if (S.rt.source && !((rtSourceCounts(srcFeed)[S.rt.source] || 0) > 0)) S.rt.source = '';
     const vis = rtVisible(feed);
     const hosts = rtHosts();
     if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
@@ -2293,12 +2372,12 @@
             <div class="rt-what">现在：<b>${S.rt.group ? esc(S.rt.group) : S.rt.source ? rtSrc(S.rt.source).label + ' 入口' : '全部入口与服务器'}</b>${S.rt.group ? ' · ' + hosts.length + ' 台服务器' : ''}</div>
             <button class="text rt-depth" data-act="rt-depth" title="改变舞台上显示的服务器">${depth} <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button>
           </div>
-          <p class="rt-mode">网页、CLI 与 MCP 的请求先在本机分类、审批与脱敏，再沿 SSH 落到服务器；AI 对话与网页终端也归到发起它的客户端。</p>
+          <p class="rt-mode">来自网页、CLI 与 MCP 的请求共用同一套本机策略；使用过的入口才会出现在左侧。AI 对话与网页终端归到发起它的客户端。</p>
         </div>
         <div id="rtReplaySlot">${routingReplayHTML()}</div>
         <div class="rt-stage" id="rtStage">
           <svg class="rt-wires" id="rtWires" aria-hidden="true"></svg>
-          <div class="rt-srcs" id="rtSrcs">${rtSrcsHTML(feed)}</div>
+          <div class="rt-srcs" id="rtSrcs">${rtSrcsHTML(srcFeed)}</div>
           <div class="rt-node rt-hub" id="rtHub">
             <svg class="rt-bird" viewBox="0 0 44 44" aria-hidden="true"><use href="#bird"/></svg>
             <b>assh</b><small>本机策略</small><i id="rtHubChip">${S.live.series.some((x) => x.e) ? '路由中' : '在线'}</i>
@@ -2376,6 +2455,8 @@
     const theme = window.asshTheme?.get() || 'system';
     const size = window.asshSize?.get() || 'default';
     const motion = !!window.asshMotion?.get();
+    const mode = approvalMode();
+    const pending = (S.approvals || []).length;
     return `<div class="list prefs">
       <div class="row pref"><div class="who"><div class="name">外观</div><div class="sub">浅色、深色，或跟随系统</div></div>${setSeg('theme-set', theme, [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']])}</div>
       <div class="row pref"><div class="who"><div class="name">文本大小</div><div class="sub">影响整个工作台的阅读密度</div></div>${setSeg('size-set', size, [['small', '小'], ['default', '默认'], ['large', '大']])}</div>
@@ -2386,7 +2467,8 @@
     <div class="row-head"><span class="label">安全与审批</span><span class="spacer"></span><span class="note">所有入口共用同一套策略</span></div>
     <form class="list" data-form="security">
       <div class="setting-row"><div class="sr-main"><div class="sr-title">全局只读模式</div><div class="sr-desc">所有人（包括 AI）只能执行只读诊断命令，写操作一律拒绝。</div></div><label class="switch"><input type="checkbox" name="readOnlyAll" ${st.readOnlyAll ? 'checked' : ''}><i></i></label></div>
-      <div class="setting-row"><div class="sr-main"><div class="sr-title">破坏性操作审批</div><div class="sr-desc">删除、重启、停止服务、清库等命令必须由人批准。</div></div><span class="pm-chip up">始终开启</span></div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">写操作审批</div><div class="sr-desc">逐次确认：破坏性命令停在队列里等你；自动接受：直接执行并记录审计。</div></div>${setSeg('approval-set', mode, [['ask', '逐次确认'], ['auto', '自动接受']])}</div>
+      <div class="setting-row"><div class="sr-main"><div class="sr-title">审批队列</div><div class="sr-desc">${pending ? pending + ' 个请求等待你处理。' : '当前没有等待确认的请求。'}</div></div><button type="button" class="text primary" data-act="open-approvals">${pending ? '去处理 ›' : '查看 ›'}</button></div>
       <div class="setting-row"><div class="sr-main"><div class="sr-title">访问令牌</div><div class="sr-desc">${st.authRequired ? 'API 与网页需要本地 256 位令牌。' : '<span style="color:var(--red)">令牌已关闭，仅建议在本机回环地址使用。</span>'}</div></div><span class="pm-chip ${st.authRequired ? 'up' : 'bad'}">${st.authRequired ? '已启用' : '已关闭'}</span></div>
       <div class="row"><span class="spacer"></span><button type="submit" class="text primary">保存安全设置</button></div>
     </form>`;
@@ -2519,28 +2601,108 @@
 
 
   // ---------------------------------------------------------------- approvals
+  async function openApprovals() {
+    // The queue is authoritative on the server: refresh before painting so a
+    // dropped SSE frame never leaves the reader staring at an empty inbox.
+    // Only the newest refresh may paint; a slow older response is discarded.
+    const seq = (S.approvalSeq = (S.approvalSeq || 0) + 1);
+    try {
+      const list = await api('/approvals?status=pending');
+      if (seq !== S.approvalSeq) return;
+      S.approvals = Array.isArray(list) ? list : [];
+      updateApprovalBadge();
+    } catch (_) {}
+    const apps = S.approvals || [];
+    const mode = approvalMode();
+    const m = openModal(`
+      <div class="modal-head"><div><h2>审批队列</h2><div class="sub">${apps.length ? apps.length + ' 个写操作等待你确认' : '目前没有等待确认的请求'}</div></div><span class="spacer"></span><button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
+      <div class="modal-body">
+        <div class="approval-mode">
+          <div class="who"><div class="name">后续写请求</div><div class="sub">逐次确认会停在这里；自动接受会直接执行，并留下审计记录。</div></div>
+          ${setSeg('approval-set', mode, [['ask', '逐次确认'], ['auto', '自动接受']])}
+        </div>
+        ${apps.length
+          ? `<div class="list">${apps.map(approveRow).join('')}</div>`
+          : `<div class="approval-empty">队列为空。破坏性命令会先停在这里，等你接受或拒绝。</div>`}
+      </div>
+      <div class="modal-foot"><span class="note">全局只读模式仍然优先；自动接受不会绕过它。</span><span class="spacer"></span>${apps.length ? '<button class="btn" data-act="approval-all">全部接受</button>' : ''}<button class="btn ghost" data-close>关闭</button></div>`);
+    m.classList.add('approval-inbox');
+  }
+  // Accept every request currently in the queue and switch the standing mode
+  // to auto. This is the "accept all" the interface promises: no hidden
+  // batches, just the rows the reader can see.
+  async function approveAllPending() {
+    const apps = [...(S.approvals || [])];
+    if (!apps.length) { toast('队列为空', '没有等待确认的请求。', 'ok'); return; }
+    let done = 0, failed = 0, autoOn = false;
+    for (const a of apps) {
+      try {
+        await api(`/approvals/${a.id}/approve`, { method: 'POST', body: {} });
+        done++;
+        S.approvals = S.approvals.filter((x) => x.id !== a.id);
+      } catch (_) { failed++; }
+    }
+    try {
+      await api('/settings', { method: 'PUT', body: { approvalMode: 'auto' } });
+      if (S.state) S.state.approvalMode = 'auto';
+      if (S.settings) S.settings.approvalMode = 'auto';
+      autoOn = true;
+    } catch (_) {}
+    updateApprovalBadge();
+    closeModal();
+    toast(`已接受 ${done} 个请求${failed ? '，' + failed + ' 个失败' : ''}`,
+      autoOn ? '自动接受已开启，后续写操作会直接执行并写入审计日志。' : '自动接受未能开启，后续请求仍会进入队列。',
+      failed || !autoOn ? 'err' : 'warn');
+    await refreshState(true);
+    if (S.page === 'overview' || S.page === 'hosts' || S.page === 'settings' || S.page === 'routing') render();
+    if (S.page === 'chat') renderChatMessages();
+  }
+  async function setApprovalMode(mode) {
+    const next = mode === 'auto' ? 'auto' : 'ask';
+    try {
+      await api('/settings', { method: 'PUT', body: { approvalMode: next } });
+      if (S.state) S.state.approvalMode = next;
+      if (S.settings) S.settings.approvalMode = next;
+      toast(next === 'auto' ? '已开启自动接受' : '已改为逐次确认',
+        next === 'auto' ? '后续写操作会直接执行，并写入审计日志。' : '写操作会停在审批队列里。',
+        next === 'auto' ? 'warn' : 'ok');
+      updateApprovalBadge();
+      if ($('#modalRoot .modal.approval-inbox')) openApprovals();
+      if (S.page === 'settings') render();
+    } catch (e) { toast('保存失败', e.message, 'err'); }
+  }
   function openApprovalModal(a) {
     openModal(`
       <div class="modal-head"><div><h2>需要你的批准</h2><div class="sub">${esc(a.hostName || '')} · ${esc(a.actor || 'human')}</div></div><span class="spacer"></span>${riskBadge(a.risk)}<button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
       <div class="modal-body">
-        <div class="callout ${a.risk === 'destructive' ? 'danger' : 'warn'}"><b>${esc(a.reason || '该命令可能修改服务器状态')}</b><br>AI 或浏览器发起的写操作会停在这里，直到你明确批准。</div>
+        <div class="callout ${a.risk === 'destructive' ? 'danger' : 'warn'}"><b>${esc(a.reason || '该命令可能修改服务器状态')}</b><br>AI 或浏览器发起的写操作会停在这里，直到你明确接受。</div>
         <div style="margin-top:12px" class="field"><label>将要执行的命令</label><pre class="out-block" style="max-height:200px">${esc(a.command)}</pre></div>
+        <label class="approval-auto"><input type="checkbox" id="approvalAuto"><span>同时自动接受后续请求</span><small>之后不再逐个确认，仍会写入审计日志。</small></label>
       </div>
-      <div class="modal-foot"><button class="btn ghost" data-close>稍后处理</button><span class="spacer"></span><button class="btn" data-act="approval-deny" data-id="${a.id}">拒绝</button><button class="btn primary" data-act="approval-ok" data-id="${a.id}">批准并执行</button></div>`);
+      <div class="modal-foot"><button class="btn ghost" data-close>稍后处理</button><span class="spacer"></span><button class="btn" data-act="approval-deny" data-id="${a.id}">拒绝</button><button class="btn primary" data-act="approval-ok" data-id="${a.id}">接受本次</button></div>`);
   }
-  async function decideApproval(id, ok) {
+  async function decideApproval(id, ok, auto = false) {
+    const inbox = !!$('#modalRoot .modal.approval-inbox');
     try {
       const res = await api(`/approvals/${id}/${ok ? 'approve' : 'deny'}`, { method: 'POST', body: {} });
-      toast(ok ? '已批准' : '已拒绝', '', ok ? 'ok' : 'warn');
+      if (ok && auto) {
+        try {
+          await api('/settings', { method: 'PUT', body: { approvalMode: 'auto' } });
+          if (S.state) S.state.approvalMode = 'auto';
+          if (S.settings) S.settings.approvalMode = 'auto';
+        } catch (_) {}
+      }
+      toast(ok ? (auto ? '已接受，并开启自动模式' : '已接受') : '已拒绝', auto ? '后续写操作会直接执行' : '', ok ? (auto ? 'warn' : 'ok') : 'warn');
       S.approvals = S.approvals.filter((a) => a.id !== id);
+      updateApprovalBadge();
       if (S.chat.pendingApproval?.id === id) S.chat.pendingApproval = null;
-      closeModal();
+      if (inbox && S.approvals.length) openApprovals(); else closeModal();
       if (S.page === 'chat') renderChatMessages();
       if (ok && res && res.runId) {
         S.quick = { hostId: S.quick.hostId, output: '', runId: res.runId, status: '' };
       }
       await refreshState(true);
-      if (S.page === 'overview' || S.page === 'hosts') render();
+      if (S.page === 'overview' || S.page === 'hosts' || S.page === 'settings' || S.page === 'routing') render();
       if (S.drawer) loadDrawer();
     } catch (e) { toast('审批失败', e.message, 'err'); }
   }
@@ -2548,6 +2710,8 @@
   // ---------------------------------------------------------------- palette
   function paletteItems() {
     const items = Object.entries(PAGES).map(([k, v]) => ({ icon: '→', label: v.title, desc: '页面', run: () => navigate(k) }));
+    const pending = (S.approvals || []).length;
+    items.unshift({ icon: '!', label: `审批队列${pending ? ' · ' + pending : ''}`, desc: pending ? '等待你确认' : approvalMode() === 'auto' ? '自动接受已开启' : '当前为空', run: () => openApprovals() });
     (S.state?.hosts || []).forEach((h) => items.push({ icon: '▤', label: h.name, desc: `${h.username}@${h.addr}`, run: () => openDrawer(h.id) }));
     items.push({ icon: '＋', label: '添加服务器', desc: '动作', run: () => openHostForm() });
     items.push({ icon: '✳', label: '新的 AI 对话', desc: '动作', run: () => newChatSession() });
@@ -2652,7 +2816,7 @@
   async function saveSecurity(form) {
     const fd = new FormData(form);
     try {
-      await api('/settings', { method: 'PUT', body: { readOnlyAll: fd.get('readOnlyAll') != null, maskEnabled: fd.get('maskEnabled') != null } });
+      await api('/settings', { method: 'PUT', body: { readOnlyAll: fd.get('readOnlyAll') != null } });
       toast('安全设置已保存', '', 'ok');
       await refreshState(true);
       render();
@@ -2990,8 +3154,11 @@
     'mask-demo': (el) => { S.maskOpen = S.maskOpen === el.dataset.id ? '' : el.dataset.id; render(); },
     'mask-open': (el) => { S.maskSel = (S.maskLog || []).find((x) => x.id === el.dataset.id) || null; render(); },
     'mask-close': () => { S.maskSel = null; render(); },
-    'approval-ok': (el) => decideApproval(el.dataset.id, true),
+    'approval-ok': (el) => decideApproval(el.dataset.id, true, !!$('#approvalAuto')?.checked),
     'approval-deny': (el) => decideApproval(el.dataset.id, false),
+    'approval-all': () => approveAllPending(),
+    'approval-set': (el) => setApprovalMode(el.dataset.v),
+    'open-approvals': () => openApprovals(),
     'palette-item': (el) => runPaletteItem(Number(el.dataset.idx)),
     'palette-close': () => closePalette(),
   };
@@ -3331,6 +3498,7 @@
       navigate(b.dataset.page);
     });
     $('#paletteBtn')?.addEventListener('click', () => { document.body.classList.remove('menu'); if (S.palette.open) closePalette(); else openPalette(); });
+    $('#approvalsBtn')?.addEventListener('click', () => { document.body.classList.remove('menu'); openApprovals(); });
     $('#menuBtn')?.addEventListener('click', () => {
       if (S.activityOpen && window.innerWidth <= 1100) setActivity(false, false);
       document.body.classList.toggle('menu');
@@ -3370,6 +3538,7 @@
     setActivity(wantActivity && window.innerWidth > 1100, false);
     connectEvents();
     await refreshState(false);
+    startStatePoll();
     // Prefetch chat sessions quietly so pages are warm.
     loadSessions();
     await route();

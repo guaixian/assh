@@ -84,8 +84,8 @@ assh host ls
 assh host add --name web1 --addr 10.0.0.5 --user ops --auth key --key ~/.ssh/id_ed25519 --check
 assh run web1 'df -h'
 assh run web1 'systemctl restart nginx'          # 破坏性操作默认询问 y/N
-assh run web1 'systemctl restart nginx' --yes    # 明确批准
-assh history web1 --limit 20
+assh run --yes web1 'systemctl restart nginx'    # 明确批准（标志放在主机前）
+assh history --limit 20 web1
 assh put web1 ./nginx.conf /etc/nginx/nginx.conf
 assh get web1 /var/log/nginx/error.log ./error.log
 assh chat '检查所有服务器磁盘，找出占用最大的目录并给出清理建议'
@@ -107,11 +107,11 @@ MCP（stdio）：
 
 可用工具：`list_hosts`、`probe_host`、`run_command`、`read_file`、`list_dir`、`service_action`、`get_history`，以及所有已启用插件暴露的工具（命名 `plugin__<plugin-id>__<tool>`）。
 
-MCP 调用默认**不自动批准**：遇到 `caution` / `destructive` 命令会返回 `approval required` 与审批 id，让人在网页里批准。Agent 不应重试。需要无人值守时可显式 `assh mcp --yes`（风险自负）。
+MCP 调用默认**不自动批准**：遇到 `caution` / `destructive` 命令会登记一条审批，并在原地等待最多 5 分钟，让人在网页右上角的盾牌（审批队列）里接受或拒绝；接受后同一次 MCP 调用继续执行。Agent 不应自动重试。需要无人值守时可显式 `assh mcp --yes`，或在网页设置里选择“自动接受”（风险自负）。
 
 ## 实时路由
 
-网页 **路由** 页是一张实时舞台：左侧是网页、CLI 与 MCP 三个真实客户端，中间是本机策略（风险分类、审批闸门、脱敏），右侧是命令可以落到的服务器。AI 对话与网页终端属于网页这一侧，因此不单独占入口。每一次请求都会沿 SSH 线路飞向目标，失败时带着结果飞回；选中的请求会展开完整轨迹（入口 → 风险 → 审批 → 脱敏 → SSH → 结果）以及请求/响应正文。下方是请求列表、按天筛选、回放与统计（请求 / 审批 / 失败），工具栏可以隐藏主机名与地址，便于共享屏幕。
+网页 **路由** 页是一张实时舞台：左侧只显示**已经真正用过**的网页、CLI 或 MCP 入口，某类客户端还没有请求时不会占位；第一次请求到达（包括另一个进程里的 CLI）时会自动出现。中间是本机策略（风险分类、审批闸门、脱敏），右侧是命令可以落到的服务器。AI 对话与网页终端属于网页这一侧，因此不单独占入口。每一次请求都会沿 SSH 线路飞向目标，失败时带着结果飞回；选中的请求会展开完整轨迹（入口 → 风险 → 审批 → 脱敏 → SSH → 结果）以及请求/响应正文，待审批的请求可以直接在轨迹里接受或拒绝。下方是请求列表、按天筛选、回放与统计（请求 / 审批 / 失败），工具栏可以隐藏主机名与地址，便于共享屏幕。
 
 **路由分组** 页按服务器的“分组”字段汇总在线、执行中与待审批数量，可只看某一组、对整组做连接自检，或复制一份不含地址的摘要。它不轮询——全部由 `/api/events` 的 SSE 驱动。
 
@@ -135,7 +135,8 @@ assh 的脱敏是**确定性**的：同一个密码每次都会变成同一个�
 - 默认只监听 `127.0.0.1`，所有 `/api` 请求需要 Bearer 令牌或 `key=` 换取的 HttpOnly 会话 Cookie。
 - SSH 密码与私钥口令使用 AES-256-GCM 加密落盘，API 只返回 `hasPassword` / `hasKeyPass` 布尔值。
 - 首次连接采用 TOFU 固定主机指纹；指纹变化时拒绝连接，必须人工在“详情 → 重置指纹”后重新信任。
-- 命令先经过风险分类：`safe` 直接执行，`caution` 与 `destructive` 进入审批队列。AI、MCP、网页共用同一套策略。
+- 命令先经过风险分类：`safe` 直接执行，`caution` 与 `destructive` 进入审批队列。AI、MCP、网页、CLI 共用同一套策略。
+- 写操作默认**逐次确认**：右上角的盾牌会出现计数，打开审批队列可逐个接受/拒绝，或“全部接受”并切换到自动接受。自动接受只跳过确认，不跳过只读模式、风险分类或审计。
 - 全局只读模式可一键禁止所有写操作。
 - 插件是本地进程，权限与 assh 相同；只安装可信插件。
 - 已知边界：本机 root/同用户进程可读取 `~/.assh`；assh 不替代服务器自身的加固、备份与最小权限。

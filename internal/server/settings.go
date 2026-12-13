@@ -59,6 +59,7 @@ func boolStr(b bool) string {
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"readOnlyAll":  s.readOnlyAll(),
+		"approvalMode": s.approvalMode(),
 		"maskEnabled":  s.DB.Setting("mask.enabled") != "false",
 		"version":      s.Version,
 		"dataDir":      s.dataDir(),
@@ -71,8 +72,9 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ReadOnlyAll *bool `json:"readOnlyAll"`
-		MaskEnabled *bool `json:"maskEnabled"`
+		ReadOnlyAll  *bool   `json:"readOnlyAll"`
+		ApprovalMode *string `json:"approvalMode"`
+		MaskEnabled  *bool   `json:"maskEnabled"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "invalid JSON: "+err.Error())
@@ -81,6 +83,14 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	m := map[string]string{}
 	if in.ReadOnlyAll != nil {
 		m["security.readonly_all"] = boolStr(*in.ReadOnlyAll)
+	}
+	if in.ApprovalMode != nil {
+		v := *in.ApprovalMode
+		if v != "ask" && v != "auto" {
+			writeErr(w, 400, "未知审批模式")
+			return
+		}
+		m["security.approvals"] = v
 	}
 	if in.MaskEnabled != nil {
 		m["mask.enabled"] = boolStr(*in.MaskEnabled)
@@ -94,5 +104,5 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "human", "settings.update", "", "settings", "")
 	s.Hub.Publish("settings_changed", map[string]any{"section": "security"})
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "approvalMode": s.approvalMode()})
 }

@@ -82,7 +82,7 @@ func (s *Server) callPlugin(w http.ResponseWriter, r *http.Request) {
 	// A plugin tool that declares a write or destructive risk gets the same
 	// human approval as a shell command. The HTTP call stays open until the
 	// browser approves or the wait times out.
-	if risk != "safe" {
+	if risk != "safe" && !s.autoApprove() {
 		ap := &store.Approval{
 			ID: util.ID("ap"), HostName: "插件 " + mf.Name,
 			Command: "plugin " + mf.ID + "." + in.Tool + " " + mustJSONString(in.Arguments),
@@ -101,6 +101,8 @@ func (s *Server) callPlugin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 403, "插件工具未获批准")
 			return
 		}
+	} else if risk != "safe" {
+		s.audit(r, "human", "approval.auto", "", "plugin "+mf.ID+"."+in.Tool, risk)
 	}
 	res, err := s.Plugins.Call(r.Context(), mf, in.Tool, in.Arguments, nil)
 	if err != nil {

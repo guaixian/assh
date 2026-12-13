@@ -219,6 +219,8 @@ a:hover { text-decoration: underline; }
 .icon svg { transform-origin: 50% 50%; backface-visibility: hidden; }
 .icon.spin svg > * { transform-box: view-box; transform-origin: 50% 50%; animation: spin .9s linear infinite; }
 .icon-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
+.count-badge { position: absolute; top: 1px; right: 1px; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px; background: var(--amber); color: #fff; font-size: 9px; font-weight: 700; line-height: 13px; text-align: center; box-shadow: 0 0 0 2px var(--bg); font-variant-numeric: tabular-nums; }
+.icon.auto { color: var(--amber); }
 .only-narrow { display: none; }
 
 /* ---------- page ---------- */
@@ -703,6 +705,21 @@ button.pm-chip:hover:not(:disabled) { background: var(--pill-hover); }
 .badge-approval { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border: 1px solid color-mix(in oklab, var(--amber) 32%, var(--line)); background: var(--amber-soft); border-radius: 10px; animation: rise .3s both; }
 .badge-approval .ba-main { flex: 1; min-width: 0; }
 .badge-approval .ba-cmd { font-family: var(--code); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-mode { display: flex; align-items: center; gap: 14px; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card-2); }
+.approval-mode .who { flex: 1; min-width: 0; }
+.approval-mode .who .name { font-size: 12.5px; font-weight: 550; }
+.approval-mode .who .sub { font-size: 11px; color: var(--muted); margin-top: 1px; line-height: 1.45; }
+.approval-mode .set-seg { flex: none; }
+.approval-empty { padding: 26px 14px; text-align: center; color: var(--muted); font-size: 12px; }
+.approval-inbox .approval-row { border-left: 2px solid var(--amber); }
+.approval-inbox .approval-row .who { flex: 1 1 auto; }
+.approval-auto { display: flex; align-items: flex-start; gap: 8px; margin-top: 13px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--card-2); font-size: 12px; cursor: pointer; }
+.approval-auto input { margin-top: 2px; accent-color: var(--amber); }
+.approval-auto span { font-weight: 550; }
+.approval-auto small { display: block; margin-top: 1px; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+.rt-src-idle { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 12px 8px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); text-align: center; font-size: 10.5px; line-height: 1.4; }
+.rt-src-idle .rt-ic { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-bottom: 2px; border-radius: 8px; background: var(--pill); font-size: 13px; }
+.rt-src-idle b { font-size: 12.5px; font-weight: 600; color: var(--fg-2); }
 
 /* ---------- modal ---------- */
 .modal-back { position: fixed; inset: 0; z-index: 200; background: rgba(14, 16, 24, .44); backdrop-filter: blur(3px); display: grid; place-items: center; padding: 18px; animation: fade-in .18s both; }
@@ -758,7 +775,7 @@ body.activity-open .activity-back { opacity: 1; pointer-events: auto; }
 .ev-stream:empty { display: none; }
 
 /* ---------- toast ---------- */
-.toasts { position: fixed; right: 16px; bottom: 16px; z-index: 300; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+.toasts { position: fixed; right: 16px; bottom: 16px; z-index: 190; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
 .toast { pointer-events: none; display: flex; gap: 9px; align-items: flex-start; min-width: 250px; max-width: 370px; background: var(--pop-bg); backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; box-shadow: var(--shadow); animation: toastIn .28s var(--ease) both; }
 .toast.out { animation: toastOut .22s ease-in both; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }

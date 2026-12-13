@@ -50,10 +50,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		s.Hub.Publish(name, data)
 	}
 	res, err := s.AI.Chat(r.Context(), req, ai.ChatOptions{
-		Emit:    emit,
-		Approve: s.approvalForAI,
-		Actor:   "human",
-		Via:     "web",
+		Emit:        emit,
+		Approve:     s.approvalForAI,
+		Actor:       "human",
+		Via:         "web",
+		AutoApprove: s.autoApprove(),
 	})
 	if err != nil {
 		s.audit(r, "human", "chat.error", "", err.Error(), "")

@@ -8,8 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/guaixian/assh/internal/ai"
 	"github.com/guaixian/assh/internal/store"
@@ -124,11 +127,24 @@ func (s *Server) callTool(req request) {
 		return
 	}
 	args, _ := json.Marshal(p.Arguments)
-	out, step := s.deps.AI.CallTool(context.Background(), p.Name, string(args), ai.ChatOptions{
-		Actor:       "mcp",
-		Via:         "mcp",
-		AutoApprove: s.deps.AutoApprove,
-	})
+	auto := s.deps.AutoApprove || s.deps.DB.Setting("security.approvals") == "auto"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	opt := ai.ChatOptions{Actor: "mcp", Via: "mcp", AutoApprove: auto}
+	if !auto {
+		// MCP has no terminal of its own. Wait for the human decision written
+		// by the web UI into the same local database, so "接受" in the approval
+		// queue actually lets the tool call continue.
+		opt.Approve = func(ctx context.Context, ap *store.Approval) (bool, error) {
+			where := s.deps.ApprovalURL
+			if where == "" {
+				where = "assh 网页控制台"
+			}
+			fmt.Fprintf(os.Stderr, "assh: 等待审批 [%s] %s\n      在 %s 的审批队列里接受或拒绝。\n", ap.Risk, ap.Command, where)
+			return s.awaitDecision(ctx, ap.ID)
+		}
+	}
+	out, step := s.deps.AI.CallTool(ctx, p.Name, string(args), opt)
 	status, _ := step["status"].(string)
 	isError := status == "error" || status == "denied"
 	result := map[string]any{
@@ -143,6 +159,26 @@ func (s *Server) callTool(req request) {
 		result["isError"] = false
 	}
 	s.reply(req.ID, result)
+}
+
+func (s *Server) awaitDecision(ctx context.Context, id string) (bool, error) {
+	t := time.NewTicker(600 * time.Millisecond)
+	defer t.Stop()
+	for {
+		if a, err := s.deps.DB.Approval(id); err == nil {
+			switch a.Status {
+			case "approved":
+				return true, nil
+			case "denied", "expired":
+				return false, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-t.C:
+		}
+	}
 }
 
 func (s *Server) reply(id json.RawMessage, result any) {

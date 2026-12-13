@@ -27,6 +27,17 @@ func (s *Server) readOnlyAll() bool {
 	return s.DB.Setting("security.readonly_all") == "true"
 }
 
+// approvalMode is the reader's standing choice for write commands: ask every
+// time, or accept them up front and keep the audit trail.
+func (s *Server) approvalMode() string {
+	if s.DB.Setting("security.approvals") == "auto" {
+		return "auto"
+	}
+	return "ask"
+}
+
+func (s *Server) autoApprove() bool { return s.approvalMode() == "auto" }
+
 // guardCommand applies the global and per-host read-only policy.
 func (s *Server) guardCommand(h store.Host, command string) (policy.Verdict, error) {
 	v := policy.Classify(command)
@@ -89,14 +100,18 @@ func (s *Server) execCommand(w http.ResponseWriter, r *http.Request) {
 		timeout = 10 * time.Minute
 	}
 	if policy.NeedsApproval(verdict.Level) && !in.Approved {
-		ap := &store.Approval{ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: command,
-			Risk: string(verdict.Level), Reason: verdict.Reason, Actor: "human", Status: "pending"}
-		_ = s.DB.SaveApproval(ap)
-		s.PendingWeb.put(ap.ID, &execIntent{Host: h, Command: command, Timeout: timeout})
-		s.audit(r, "human", "approval.requested", h.ID, command, string(verdict.Level))
-		s.Hub.Publish("approval", ap)
-		writeJSON(w, 202, map[string]any{"approval": ap, "risk": verdict.Level, "reason": verdict.Reason})
-		return
+		if s.autoApprove() {
+			s.audit(r, "human", "approval.auto", h.ID, command, string(verdict.Level))
+		} else {
+			ap := &store.Approval{ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: command,
+				Risk: string(verdict.Level), Reason: verdict.Reason, Actor: "human", Status: "pending"}
+			_ = s.DB.SaveApproval(ap)
+			s.PendingWeb.put(ap.ID, &execIntent{Host: h, Command: command, Timeout: timeout})
+			s.audit(r, "human", "approval.requested", h.ID, command, string(verdict.Level))
+			s.Hub.Publish("approval", ap)
+			writeJSON(w, 202, map[string]any{"approval": ap, "risk": verdict.Level, "reason": verdict.Reason})
+			return
+		}
 	}
 	runID := s.execAsync(h, command, timeout, "web", "human", in.ApprovalID)
 	writeJSON(w, 202, map[string]any{"runId": runID, "risk": verdict.Level, "reason": verdict.Reason})
@@ -146,14 +161,18 @@ func (s *Server) batchExec(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if policy.NeedsApproval(verdict.Level) && !in.Approved {
-			ap := &store.Approval{ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: command,
-				Risk: string(verdict.Level), Reason: fmt.Sprintf("[批量] %s", verdict.Reason), Actor: "human", Status: "pending"}
-			_ = s.DB.SaveApproval(ap)
-			s.PendingWeb.put(ap.ID, &execIntent{Host: h, Command: command, Timeout: timeout})
-			s.Hub.Publish("approval", ap)
-			pending = append(pending, ap.ID)
-			out = append(out, item{HostID: h.ID, Error: "等待审批", Risk: string(verdict.Level)})
-			continue
+			if s.autoApprove() {
+				s.audit(r, "human", "approval.auto", h.ID, command, string(verdict.Level))
+			} else {
+				ap := &store.Approval{ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: command,
+					Risk: string(verdict.Level), Reason: fmt.Sprintf("[批量] %s", verdict.Reason), Actor: "human", Status: "pending"}
+				_ = s.DB.SaveApproval(ap)
+				s.PendingWeb.put(ap.ID, &execIntent{Host: h, Command: command, Timeout: timeout})
+				s.Hub.Publish("approval", ap)
+				pending = append(pending, ap.ID)
+				out = append(out, item{HostID: h.ID, Error: "等待审批", Risk: string(verdict.Level)})
+				continue
+			}
 		}
 		id := s.execAsync(h, command, timeout, "web", "human", "")
 		out = append(out, item{HostID: h.ID, RunID: id, Risk: string(verdict.Level)})

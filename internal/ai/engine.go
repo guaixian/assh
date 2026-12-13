@@ -723,10 +723,13 @@ func (e *Engine) callPluginTool(ctx context.Context, id, toolName string, args m
 		ok, err := opt.Approve(ctx, ap)
 		if err != nil || !ok {
 			_ = e.db.DecideApproval(ap.ID, "denied", "")
+			opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "denied"})
 			step["status"] = "denied"
 			step["approvalId"] = ap.ID
 			return "the user denied this plugin tool call.", step
 		}
+		_ = e.db.DecideApproval(ap.ID, "approved", "")
+		opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "approved"})
 	}
 	res, err := e.plugins.Call(ctx, mf, toolName, args, []string{"ASSH_PLUGIN_ID=" + mf.ID, "ASSH_PLUGIN_TOOL=" + toolName})
 	if err != nil {
@@ -772,10 +775,13 @@ func (e *Engine) execute(ctx context.Context, h store.Host, command string, time
 			ok, err := opt.Approve(ctx, ap)
 			if err != nil || !ok {
 				_ = e.db.DecideApproval(ap.ID, "denied", "")
+				opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "denied"})
 				step["status"] = "denied"
 				step["approvalId"] = ap.ID
 				return "the user denied this command; do not retry it without asking.", step
 			}
+			_ = e.db.DecideApproval(ap.ID, "approved", "")
+			opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "approved"})
 			ap.Status = "approved"
 		}
 	}
