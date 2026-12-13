@@ -1,6 +1,6 @@
 .DS_Store
-assh
-assh-bin
+/assh
+/assh-bin
 /dist/
 desktop/node_modules/
 desktop/bin/
