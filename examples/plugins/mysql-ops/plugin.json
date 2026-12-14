@@ -1,0 +1,18 @@
+{
+  "id": "mysql-ops",
+  "name": "MySQL 巡检",
+  "version": "1.0.0",
+  "type": "command",
+  "description": "通过本机 socket 查看 MySQL 连接、慢查询与大表（使用服务器上的默认凭据配置）。",
+  "author": "assh",
+  "homepage": "https://github.com/guaixian/assh",
+  "permissions": {"secrets": "none", "hosts": "selected"},
+  "commands": [
+    {"name": "mysql-status", "usage": "/mysql-status @主机", "description": "连接数与运行状态", "risk": "safe",
+     "command": "mysql -e \"SHOW STATUS LIKE 'Threads%'; SHOW STATUS LIKE 'Slow_queries'; SHOW STATUS LIKE 'Uptime';\" 2>&1"},
+    {"name": "mysql-slow", "usage": "/mysql-slow @主机", "description": "正在执行的慢语句", "risk": "safe",
+     "command": "mysql -e \"SELECT ID, USER, HOST, DB, TIME, STATE, LEFT(INFO,120) AS SQL_TEXT FROM information_schema.PROCESSLIST WHERE COMMAND <> 'Sleep' ORDER BY TIME DESC LIMIT 20;\" 2>&1"},
+    {"name": "mysql-big", "usage": "/mysql-big @主机", "description": "最大的 15 张表", "risk": "safe",
+     "command": "mysql -e \"SELECT TABLE_SCHEMA, TABLE_NAME, ROUND((DATA_LENGTH+INDEX_LENGTH)/1024/1024) AS MB FROM information_schema.TABLES ORDER BY DATA_LENGTH+INDEX_LENGTH DESC LIMIT 15;\" 2>&1"}
+  ]
+}

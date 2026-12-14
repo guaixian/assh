@@ -188,6 +188,16 @@ func (e *Engine) runSlash(ctx context.Context, msg string, hostIDs []string, opt
 			for _, c := range SlashCommands() {
 				fmt.Fprintf(&b, "- `%s` — %s\n", c.Usage, c.Description)
 			}
+			if e.plugins != nil {
+				for _, mf := range e.plugins.Discover() {
+					if mf.Error != "" || !e.db.PluginEnabled(mf.ID, true) {
+						continue
+					}
+					for _, pc := range mf.Commands {
+						fmt.Fprintf(&b, "- `/%s` — %s（插件 %s）\n", pc.Name, pc.Description, mf.Name)
+					}
+				}
+			}
 			b.WriteString("\n**@ 指定服务器**：`@主机名`（支持唯一前缀）、`@group:分组`、`@tag:标签`、`@all`，可多个。自然语言里也能用，例如“@web1 @db1 检查磁盘”。")
 			return b.String(), true
 		case "hosts":
@@ -267,6 +277,40 @@ func (e *Engine) runSlash(ctx context.Context, msg string, hostIDs []string, opt
 				}
 			}
 			return "命令暂不可用：" + name, true
+		}
+	}
+	// Plugin-registered commands (recipe/command packs). The shell text
+	// still goes through execute(): policy grading + approval apply, and
+	// a declared caution/destructive risk forces approval regardless.
+	if e.plugins != nil {
+		for _, mf := range e.plugins.Discover() {
+			if mf.Error != "" || !e.db.PluginEnabled(mf.ID, true) {
+				continue
+			}
+			for _, pc := range mf.Commands {
+				if pc.Name != name {
+					continue
+				}
+				if msg, ok := needHosts(); !ok {
+					return msg, true
+				}
+				cmd := pc.Command
+				if strings.Contains(cmd, "{{args}}") {
+					cmd = strings.ReplaceAll(cmd, "{{args}}", rest)
+				} else if rest != "" {
+					cmd = cmd + " " + rest
+				}
+				popt := opt
+				if pc.Risk == "caution" || pc.Risk == "destructive" {
+					popt.ForceApprove = true
+				}
+				var b strings.Builder
+				for _, h := range targets {
+					out, _ := e.execute(ctx, h, cmd, 90*time.Second, popt, via)
+					fmt.Fprintf(&b, "### %s · /%s（插件 %s）\n\n```\n%s\n```\n\n", h.Name, pc.Name, mf.Name, strings.TrimSpace(out))
+				}
+				return strings.TrimSpace(b.String()), true
+			}
 		}
 	}
 	return "未知命令 `/" + name + "`，输入 `/help` 查看可用命令。", true

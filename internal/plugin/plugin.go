@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,24 +36,34 @@ type Tool struct {
 }
 
 type Manifest struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Author      string   `json:"author,omitempty"`
-	Homepage    string   `json:"homepage,omitempty"`
-	Command     []string `json:"command"`
-	Tools       []Tool   `json:"tools"`
-	Pages       []string `json:"pages,omitempty"`
-	Enabled     bool     `json:"enabled"`
-	Dir         string   `json:"-"`
-	Error       string   `json:"error,omitempty"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Version     string          `json:"version"`
+	Description string          `json:"description"`
+	Author      string          `json:"author,omitempty"`
+	Homepage    string          `json:"homepage,omitempty"`
+	Type        string          `json:"type,omitempty"` // recipe | command | tool
+	Command     []string        `json:"command"`
+	Commands    []PluginCommand `json:"commands,omitempty"`
+	Tools       []Tool          `json:"tools"`
+	Permissions Permissions     `json:"permissions,omitempty"`
+	Source      Source          `json:"source,omitempty"`
+	Pages       []string        `json:"pages,omitempty"`
+	Enabled     bool            `json:"enabled"`
+	Dir         string          `json:"-"`
+	Error       string          `json:"error,omitempty"`
 }
 
 type Manager struct {
 	mu    sync.Mutex
 	dir   string
 	cache map[string]*Manifest
+
+	// Market endpoints; overridable in tests.
+	HTTP         *http.Client
+	RawBase      string
+	CodeloadBase string
+	APIBase      string
 }
 
 func NewManager(dir string) *Manager {

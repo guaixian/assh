@@ -1,0 +1,16 @@
+{
+  "id": "cert-ops",
+  "name": "证书与备份检查",
+  "version": "1.0.0",
+  "type": "command",
+  "description": "检查本机 TLS 证书到期与常见备份目录的新鲜度。",
+  "author": "assh",
+  "homepage": "https://github.com/guaixian/assh",
+  "permissions": {"secrets": "none", "hosts": "selected"},
+  "commands": [
+    {"name": "certs", "usage": "/certs @主机", "description": "Let's Encrypt 证书到期时间", "risk": "safe",
+     "command": "for f in /etc/letsencrypt/live/*/cert.pem; do [ -e \"$f\" ] && echo \"$f\" && openssl x509 -noout -enddate -subject -in \"$f\"; done 2>/dev/null; echo done"},
+    {"name": "backups", "usage": "/backups @主机 [目录]", "description": "最近的备份文件", "risk": "safe",
+     "command": "ls -lht {{args}} /var/backups /backup /data/backup 2>/dev/null | head -30"}
+  ]
+}

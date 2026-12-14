@@ -24,6 +24,7 @@ import (
 	"github.com/guaixian/assh/internal/app"
 	"github.com/guaixian/assh/internal/config"
 	"github.com/guaixian/assh/internal/mcp"
+	"github.com/guaixian/assh/internal/plugin"
 	"github.com/guaixian/assh/internal/policy"
 	"github.com/guaixian/assh/internal/server"
 	"github.com/guaixian/assh/internal/store"
@@ -754,6 +755,53 @@ func cmdPlugins(args []string) {
 	home := homeFlag(fs)
 	_ = fs.Parse(args)
 	a := openApp(*home)
+	if rest := fs.Args(); len(rest) > 0 {
+		defer a.Close()
+		ctx := context.Background()
+		switch rest[0] {
+		case "search":
+			q := strings.Join(rest[1:], " ")
+			if idx, err := a.Plugins.FetchIndex(ctx, ""); err == nil {
+				for _, e := range idx.Plugins {
+					if q == "" || strings.Contains(strings.ToLower(e.Name+e.Description), strings.ToLower(q)) {
+						fmt.Printf("%-18s v%-8s %s\n", e.ID, e.Version, e.Description)
+					}
+				}
+			} else {
+				fmt.Fprintln(os.Stderr, "索引拉取失败:", err)
+			}
+			if gh, err := a.Plugins.SearchGitHub(ctx, q); err == nil {
+				for _, e := range gh {
+					fmt.Printf("%-18s ★%-7d %s（GitHub）\n", e.Source.Repo, e.Stars, e.Description)
+				}
+			}
+			return
+		case "install":
+			if len(rest) < 2 {
+				fatal("用法: assh plugins install <owner/repo | GitHub URL>")
+			}
+			src, err := plugin.ParseSource(rest[1])
+			if err != nil {
+				fatal(err)
+			}
+			mf, err := a.Plugins.Install(ctx, src)
+			if err != nil {
+				fatal(err)
+			}
+			_ = a.DB.SetPluginEnabled(mf.ID, mf.Type != "tool")
+			fmt.Printf("已安装 %s v%s（%s）\n", mf.Name, mf.Version, mf.Type)
+			return
+		case "remove", "uninstall":
+			if len(rest) < 2 {
+				fatal("用法: assh plugins remove <id>")
+			}
+			if err := a.Plugins.Uninstall(rest[1]); err != nil {
+				fatal(err)
+			}
+			fmt.Println("已卸载", rest[1])
+			return
+		}
+	}
 	defer a.Close()
 	mfs := a.Plugins.Discover()
 	fmt.Println("插件目录:", a.Plugins.Dir())
