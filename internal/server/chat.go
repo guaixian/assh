@@ -105,6 +105,10 @@ func (s *Server) chatMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Messages are stored redacted; restore placeholders for display only.
+	for i := range x {
+		x[i].Content = s.Redact.Restore(x[i].Content)
+	}
 	writeJSON(w, 200, x)
 }
 
