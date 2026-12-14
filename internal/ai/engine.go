@@ -172,6 +172,45 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 	if opt.Actor == "" {
 		opt.Actor = "human"
 	}
+	// @mentions scope the message to servers; /commands run
+	// deterministically without a model (and without AI configured).
+	if allHosts, herr := e.db.Hosts(); herr == nil {
+		clean, mentioned, _ := ParseMentions(req.Message, allHosts)
+		if len(mentioned) > 0 {
+			seen := map[string]bool{}
+			for _, id := range req.HostIDs {
+				seen[id] = true
+			}
+			for _, id := range mentioned {
+				if !seen[id] {
+					req.HostIDs = append(req.HostIDs, id)
+				}
+			}
+			if strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
+				// Keep the command word, drop the mentions from the text.
+				parts := strings.Fields(clean)
+				if len(parts) > 0 && strings.HasPrefix(parts[0], "/") {
+					req.Message = clean
+				}
+			} else if clean != "" {
+				req.Message = clean
+			}
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
+		sid := req.SessionID
+		if sid == "" {
+			sid = util.ID("chat")
+			_ = e.db.SaveChatSession(&store.ChatSession{ID: sid, Title: strings.TrimSpace(req.Message)})
+		}
+		opt.Emit("session", map[string]any{"id": sid})
+		_ = e.db.AddChatMessage(&store.ChatMessage{SessionID: sid, Role: "user", Content: req.Message})
+		out, _ := e.runSlash(ctx, strings.TrimSpace(req.Message), req.HostIDs, opt)
+		red := e.redact.RedactForced(out)
+		_ = e.db.AddChatMessage(&store.ChatMessage{SessionID: sid, Role: "assistant", Content: red.Text})
+		opt.Emit("done", map[string]any{})
+		return ChatResult{SessionID: sid, Message: red.Text}, nil
+	}
 	p, err := e.provider()
 	if err != nil {
 		return ChatResult{}, err
@@ -443,6 +482,10 @@ func toolDefs() []ToolDef {
 				"host": hostProp, "service": map[string]any{"type": "string"},
 				"action": map[string]any{"type": "string", "enum": []string{"status", "start", "stop", "restart", "reload", "enable", "disable"}},
 			}, "required": []string{"host", "service", "action"}}},
+		{Name: "slash_command", Description: "执行 assh 的 / 命令（/help /hosts /health /logs /ports /disk /docker /security /probe /run /service /history），用 @主机、@group:分组、@tag:标签、@all 指定服务器。确定性执行，不经过模型。",
+			Parameters: map[string]any{"type": "object", "properties": map[string]any{
+				"command": map[string]any{"type": "string", "description": "完整命令，例如 /health @web1 或 /run @all uptime"},
+			}, "required": []string{"command"}}},
 		{Name: "get_history", Description: "查看某台服务器最近执行过的命令历史。",
 			Parameters: map[string]any{"type": "object", "properties": map[string]any{
 				"host": hostProp, "limit": map[string]any{"type": "integer"},
@@ -580,6 +623,18 @@ func (e *Engine) runTool(ctx context.Context, name, argsJSON string, opt ChatOpt
 		return 0
 	}
 	switch name {
+	case "slash_command":
+		cmd := str("command")
+		hosts, _ := e.db.Hosts()
+		clean, ids, _ := ParseMentions(cmd, hosts)
+		if parts := strings.Fields(clean); len(parts) > 0 && strings.HasPrefix(parts[0], "/") {
+			cmd = clean
+		}
+		out, handled := e.runSlash(ctx, cmd, ids, opt)
+		if !handled {
+			out = "不是 / 命令，输入 /help 查看可用命令。"
+		}
+		return out, map[string]any{"name": name, "status": "success"}
 	case "list_hosts":
 		hosts, err := e.db.Hosts()
 		if err != nil {

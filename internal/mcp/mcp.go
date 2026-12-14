@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,6 +99,38 @@ func (s *Server) handle(req request) {
 			})
 		}
 		s.reply(req.ID, map[string]any{"tools": tools})
+	case "prompts/list":
+		var prompts []map[string]any
+		for _, c := range ai.SlashCommands() {
+			prompts = append(prompts, map[string]any{
+				"name":        c.Name,
+				"description": c.Description + "（" + c.Usage + "）",
+				"arguments": []map[string]any{
+					{"name": "hosts", "description": "@主机 / @group:分组 / @tag:标签 / @all", "required": false},
+					{"name": "args", "description": "命令参数", "required": false},
+				},
+			})
+		}
+		s.reply(req.ID, map[string]any{"prompts": prompts})
+	case "prompts/get":
+		var p struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		text := "/" + p.Name
+		if h := strings.TrimSpace(p.Arguments["hosts"]); h != "" {
+			text += " " + h
+		}
+		if a := strings.TrimSpace(p.Arguments["args"]); a != "" {
+			text += " " + a
+		}
+		s.reply(req.ID, map[string]any{
+			"description": "assh slash command",
+			"messages": []map[string]any{
+				{"role": "user", "content": map[string]any{"type": "text", "text": "请用 slash_command 工具执行：" + text}},
+			},
+		})
 	case "resources/list":
 		s.reply(req.ID, map[string]any{"resources": []any{}})
 	case "tools/call":
