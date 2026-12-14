@@ -99,7 +99,7 @@ func (s *Server) execCommand(w http.ResponseWriter, r *http.Request) {
 	if timeout > 10*time.Minute {
 		timeout = 10 * time.Minute
 	}
-	if policy.NeedsApproval(verdict.Level) && !in.Approved {
+	if policy.NeedsApproval(verdict.Level) {
 		if s.autoApprove() {
 			s.audit(r, "human", "approval.auto", h.ID, command, string(verdict.Level))
 		} else {
@@ -160,7 +160,7 @@ func (s *Server) batchExec(w http.ResponseWriter, r *http.Request) {
 			out = append(out, item{HostID: h.ID, Error: err.Error(), Risk: string(verdict.Level)})
 			continue
 		}
-		if policy.NeedsApproval(verdict.Level) && !in.Approved {
+		if policy.NeedsApproval(verdict.Level) {
 			if s.autoApprove() {
 				s.audit(r, "human", "approval.auto", h.ID, command, string(verdict.Level))
 			} else {
@@ -200,7 +200,7 @@ func (s *Server) execAsync(h store.Host, command string, timeout time.Duration, 
 		switch {
 		case res.TimedOut:
 			run.Status = "timeout"
-		case err != nil && res.ExitCode < 0:
+		case err != nil:
 			run.Status = "error"
 		case res.ExitCode != 0:
 			run.Status = "failed"
@@ -276,24 +276,50 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "该审批已处理")
 		return
 	}
-	if ap.Risk == string(policy.Destructive) || ap.Risk == string(policy.Caution) {
-		if s.readOnlyAll() {
-			writeErr(w, 403, "全局只读模式已开启，不能执行非只读命令")
+	if time.Since(ap.CreatedAt) > approvalTTL {
+		_, _ = s.DB.DecideApproval(id, "expired", "")
+		s.PendingWeb.take(id)
+		s.Gate.decide(id, false)
+		writeErr(w, 410, "该审批已过期，请重新发起")
+		return
+	}
+	// Browser-initiated commands: re-resolve the host and re-run the
+	// read-only guard at approval time. The host may have been switched
+	// to read-only, edited or deleted since the approval was created;
+	// the stale snapshot must not execute.
+	intent, hasIntent := s.PendingWeb.peek(id)
+	if hasIntent {
+		fresh, err := s.DB.Host(intent.Host.ID)
+		if err != nil {
+			writeErr(w, 410, "目标主机已不存在")
 			return
 		}
+		if _, err := s.guardCommand(fresh, intent.Command); err != nil {
+			writeErr(w, 403, err.Error())
+			return
+		}
+		intent.Host = fresh
+	} else if !s.Gate.hasWaiter(id) {
+		// Nobody is waiting and no intent survives (e.g. after a restart):
+		// approving would be a fake success.
+		_, _ = s.DB.DecideApproval(id, "expired", "")
+		writeErr(w, 410, "该审批已失效，请重新发起")
+		return
 	}
-	_ = s.DB.DecideApproval(id, "approved", "")
+	won, err := s.DB.DecideApproval(id, "approved", "")
+	if err != nil || !won {
+		writeErr(w, 409, "该审批已处理")
+		return
+	}
 	s.audit(r, "human", "approval.approve", ap.HostID, ap.Command, ap.Risk)
 	s.Hub.Publish("approval_decided", map[string]any{"id": id, "status": "approved"})
-	// AI waiters release through the gate.
 	if s.Gate.decide(id, true) {
 		writeJSON(w, 200, map[string]any{"ok": true, "mode": "ai"})
 		return
 	}
-	// Browser-initiated commands carry their own intent.
 	if in, ok := s.PendingWeb.take(id); ok {
 		runID := s.execAsync(in.Host, in.Command, in.Timeout, "web", "human", id)
-		_ = s.DB.DecideApproval(id, "approved", runID)
+		_ = s.DB.SetApprovalRunID(id, runID)
 		writeJSON(w, 200, map[string]any{"ok": true, "runId": runID})
 		return
 	}
@@ -311,7 +337,11 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "该审批已处理")
 		return
 	}
-	_ = s.DB.DecideApproval(id, "denied", "")
+	won, err := s.DB.DecideApproval(id, "denied", "")
+	if err != nil || !won {
+		writeErr(w, 409, "该审批已处理")
+		return
+	}
 	s.PendingWeb.take(id)
 	s.audit(r, "human", "approval.deny", ap.HostID, ap.Command, ap.Risk)
 	s.Hub.Publish("approval_decided", map[string]any{"id": id, "status": "denied"})
