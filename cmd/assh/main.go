@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -130,6 +131,14 @@ func fatal(v any) {
 	os.Exit(1)
 }
 
+func isLoopbackAddr(addr string) bool {
+	if addr == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(addr)
+	return ip != nil && ip.IsLoopback()
+}
+
 // --- serve ---
 
 func cmdServe(args []string) {
@@ -138,9 +147,13 @@ func cmdServe(args []string) {
 	addr := fs.String("addr", "127.0.0.1", "监听地址")
 	port := fs.Int("port", 3470, "监听端口")
 	noAuth := fs.Bool("no-auth", false, "关闭本地访问令牌（不推荐）")
+	allowUnsafe := fs.Bool("allow-unsafe-no-auth", false, "允许在非回环地址上关闭令牌（极不推荐）")
 	open := fs.Bool("open", false, "启动后打开浏览器")
 	_ = fs.Parse(args)
 
+	if *noAuth && !*allowUnsafe && !isLoopbackAddr(*addr) {
+		fatal("--no-auth 只能监听回环地址；非回环监听请保留令牌，或显式加 --allow-unsafe-no-auth")
+	}
 	p := pathsFor(*home)
 	a := openApp(*home)
 	defer a.Close()
@@ -153,7 +166,7 @@ func cmdServe(args []string) {
 	}
 	srv := server.New(server.Deps{
 		DB: a.DB, V: a.V, Redact: a.Redact, Mgr: a.Mgr, AI: a.AI, Plugins: a.Plugins,
-		WebFS: web.FS, Token: token, NoAuth: *noAuth, Version: app.Version, DataDir: p.Root,
+		WebFS: web.FS, Token: token, TokenFile: p.Token, NoAuth: *noAuth, Version: app.Version, DataDir: p.Root,
 	})
 	srv.BaseURL = fmt.Sprintf("http://%s:%d", *addr, *port)
 	if !*noAuth {
@@ -175,7 +188,11 @@ func cmdServe(args []string) {
 	fmt.Printf("assh %s 已启动\n", app.Version)
 	fmt.Printf("  控制台   %s\n", url)
 	fmt.Printf("  数据目录 %s\n", p.Root)
-	fmt.Printf("  API      %s/api  (Authorization: Bearer <token>)\n", srv.BaseURL)
+	if *noAuth {
+		fmt.Printf("  API      %s/api  (⚠ 无令牌保护)\n", srv.BaseURL)
+	} else {
+		fmt.Printf("  API      %s/api  (Authorization: Bearer <token>)\n", srv.BaseURL)
+	}
 	fmt.Println("  按 Ctrl+C 停止")
 	if *open {
 		go openBrowser(url)
@@ -502,7 +519,7 @@ func cmdRun(args []string) {
 	switch {
 	case res.TimedOut:
 		run.Status = "timeout"
-	case err != nil && res.ExitCode < 0:
+	case err != nil:
 		run.Status = "error"
 	case res.ExitCode != 0:
 		run.Status = "failed"
