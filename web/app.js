@@ -115,15 +115,96 @@
     return r.text();
   }
 
-  function toast(title, desc = '', kind = 'info') {
+  // Toasts pause while hovered (so a long message can actually be read),
+  // identical repeats merge into a count instead of stacking, lifetime
+  // scales with text length, and an optional action button can ride along.
+  function toast(title, desc = '', kind = 'info', action = null) {
     const root = $('#toasts');
     if (!root) return;
+    const key = kind + '|' + title + '|' + desc;
     const icons = { ok: '✓', err: '✕', warn: '!', info: '·' };
-    const el = document.createElement('div');
+    let el = [...root.children].find((c) => c.dataset.key === key);
+    if (el) {
+      const n = Number(el.dataset.n || 1) + 1;
+      el.dataset.n = String(n);
+      let badge = el.querySelector('.tcount');
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'tcount';
+        el.querySelector('.tt')?.appendChild(badge);
+      }
+      badge.textContent = '×' + n;
+      el._restart?.();
+      return;
+    }
+    el = document.createElement('div');
     el.className = 'toast ' + kind;
-    el.innerHTML = `<span class="ti">${icons[kind] || '·'}</span><div class="tb"><div class="tt">${esc(title)}</div>${desc ? `<div class="td">${esc(desc)}</div>` : ''}</div>`;
+    el.dataset.key = key;
+    el.dataset.n = '1';
+    el.innerHTML = `<span class="ti">${icons[kind] || '·'}</span><div class="tb"><div class="tt">${esc(title)}</div>${desc ? `<div class="td">${esc(desc)}</div>` : ''}</div>`
+      + (action ? `<button class="toast-act">${esc(action.label)}</button>` : '');
     root.appendChild(el);
-    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 240); }, 4200);
+    const life = Math.max(3400, Math.min(8000, 2600 + (title.length + desc.length) * 55));
+    let timer = 0, startedAt = 0, remaining = life;
+    const dismiss = () => { el.classList.add('out'); setTimeout(() => el.remove(), 240); };
+    const arm = () => { startedAt = Date.now(); timer = setTimeout(dismiss, remaining); };
+    el._restart = () => { clearTimeout(timer); remaining = life; arm(); };
+    el.addEventListener('pointerenter', () => { clearTimeout(timer); remaining -= Date.now() - startedAt; });
+    el.addEventListener('pointerleave', arm);
+    el.querySelector('.toast-act')?.addEventListener('click', () => { dismiss(); action.fn?.(); });
+    arm();
+  }
+
+  // One shared tooltip: first hover waits a beat, sweeping across a row of
+  // targets after that is instant. Position is clamped to the viewport.
+  const tipState = { el: null, timer: 0, lastHide: 0, target: null };
+  function tipEl() {
+    if (!tipState.el) {
+      tipState.el = document.createElement('div');
+      tipState.el.id = 'tooltip';
+      tipState.el.setAttribute('role', 'tooltip');
+      document.body.appendChild(tipState.el);
+    }
+    return tipState.el;
+  }
+  function showTip(target) {
+    const text = target.dataset.tip;
+    if (!text) return;
+    const el = tipEl();
+    el.textContent = text;
+    el.classList.add('on');
+    const r = target.getBoundingClientRect();
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const x = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    const y = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8;
+    el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    tipState.target = target;
+  }
+  function hideTip() {
+    clearTimeout(tipState.timer);
+    if (tipState.el?.classList.contains('on')) tipState.lastHide = Date.now();
+    tipState.el?.classList.remove('on');
+    tipState.target = null;
+  }
+  function bindTips() {
+    document.addEventListener('pointerover', (e) => {
+      const t = e.target.closest?.('[data-tip]');
+      if (!t || t === tipState.target) return;
+      clearTimeout(tipState.timer);
+      const delay = Date.now() - tipState.lastHide < 700 ? 50 : 420;
+      tipState.timer = setTimeout(() => showTip(t), delay);
+    });
+    document.addEventListener('pointerout', (e) => {
+      const t = e.target.closest?.('[data-tip]');
+      if (t && !t.contains(e.relatedTarget)) hideTip();
+    });
+    document.addEventListener('focusin', (e) => {
+      const t = e.target.closest?.('[data-tip]');
+      if (t) { clearTimeout(tipState.timer); tipState.timer = setTimeout(() => showTip(t), 120); }
+    });
+    document.addEventListener('focusout', hideTip);
+    document.addEventListener('scroll', hideTip, true);
+    document.addEventListener('pointerdown', hideTip, true);
   }
 
   // ---------------------------------------------------------------- modal
@@ -551,7 +632,7 @@
       pushActivity('approval', d);
       if (!S.approvals.some((a) => a.id === d.id)) S.approvals.unshift(d);
       updateApprovalBadge();
-      toast('需要审批', `${d.hostName || ''} · ${trunc(d.command || '', 60)}　点右上角盾牌处理`, 'warn');
+      toast('需要审批', `${d.hostName || ''} · ${trunc(d.command || '', 60)}`, 'warn', { label: '处理', fn: () => openApprovals() });
       if (S.page === 'chat') { S.chat.pendingApproval = d; renderChatMessages(); }
       if (S.page === 'overview' || S.page === 'hosts') render();
       if ($('#modalRoot .modal.approval-inbox')) openApprovals();
@@ -563,7 +644,7 @@
       updateApprovalBadge();
       refreshSoon();
       if ($('#modalRoot .modal.approval-inbox')) { if (S.approvals.length) openApprovals(); else closeModal(); }
-      if (S.page === 'routing') rtRefresh();
+      if (S.page === 'routing') { rtApprovalDecided(d); rtRefresh(); }
     });
     on('hosts_changed', () => { pushActivity('hosts_changed', {}); refreshSoon(); });
     on('host_probe', (d) => {
@@ -619,7 +700,7 @@
       if (!d || !d.id) return;
       S.maskLog.unshift(d);
       if (S.maskLog.length > 120) S.maskLog.length = 120;
-      if (S.page === 'masking') render();
+      if (S.page === 'masking') maskLiveInsert(d);
     });
     window.__asshES = es;
   }
@@ -1368,7 +1449,7 @@
   }
   function chatSessionsHTML() {
     return S.chat.sessions.length ? S.chat.sessions.map((s) => `<div class="session ${s.id === S.chat.id ? 'on' : ''}" data-act="chat-select" data-id="${s.id}">
-      <span>${esc(s.title || '未命名对话')}</span><button class="x" data-act="chat-delete" data-id="${s.id}" title="删除">✕</button>
+      <span>${esc(s.title || '未命名对话')}</span><button class="x" data-act="chat-delete" data-id="${s.id}" data-tip="删除" aria-label="删除对话">✕</button>
     </div>`).join('') : `<div class="empty" style="padding:20px 8px"><p class="small">还没有对话</p></div>`;
   }
   function renderChatSessions() {
@@ -1570,7 +1651,7 @@
       <p class="pm-sum">${esc(p.description || '没有描述。')}</p>
       <div class="pm-meta">
         <span class="pm-chip ${p.enabled ? 'up' : 'bad'}">${p.enabled ? '启用' : '停用'}</span>
-        ${tools.map((t) => `<button class="pm-chip" title="${esc(t.description || '')} · 风险 ${esc(t.risk || 'safe')}" data-act="plugin-tool" data-id="${esc(p.id)}" data-tool="${esc(t.name)}" data-plugin="${esc(p.name)}">${esc(t.name)}</button>`).join('')}
+        ${tools.map((t) => `<button class="pm-chip" data-tip="${esc(t.description || '')} · 风险 ${esc(t.risk || 'safe')}" data-act="plugin-tool" data-id="${esc(p.id)}" data-tool="${esc(t.name)}" data-plugin="${esc(p.name)}">${esc(t.name)}</button>`).join('')}
       </div>
     </div>`;
   }
@@ -1704,9 +1785,52 @@
       </div>
     </div>`;
   }
+  function maskRowHTML(ev) {
+    return `<button class="msk-row" data-key="mask:${esc(ev.id)}" data-act="mask-open" data-id="${esc(ev.id)}">
+      <span class="msk-time">${clock(ev.at)}</span>
+      <span class="msk-route">${esc(ev.route || '对话运维')}</span>
+      <span class="msk-model">${esc(ev.model || '')}</span>
+      <span class="msk-kinds">${maskKinds(ev.kinds)}</span>
+      <span class="msk-n">${ev.count}</span>
+      <span class="msk-chev">›</span>
+    </button>`;
+  }
+  // A new masking event patches the list and rolls the counters instead of
+  // re-rendering the whole page under the reader.
+  function maskLiveInsert(d) {
+    const list = $('#mskList');
+    if (!list) { render(); return; }
+    const empty = list.querySelector('.msk-none');
+    if (empty) empty.remove();
+    const tpl = document.createElement('template');
+    tpl.innerHTML = maskRowHTML(d).trim();
+    const row = tpl.content.firstElementChild;
+    row.classList.add('enter');
+    list.prepend(row);
+    while (list.children.length > 60) list.lastElementChild.remove();
+    const total = document.querySelector('[data-msk-total]');
+    if (total) countUp(total, (Number(total.dataset.v ?? total.textContent) || 0) + (d.count || 0));
+    const num = document.querySelector('.msk-num');
+    if (num && S.masking) countUp(num, S.masking.masked || Number(num.dataset.v) || 0);
+  }
   function viewMasking() {
     const data = S.masking;
-    if (!data) return '<div class="page-enter"><div class="list"><div class="skeleton" style="height:120px;margin:14px"></div></div></div>';
+    if (!data) return `<div class="page-enter msk-page" aria-hidden="true">
+      <div class="msk-card">
+        <div class="skeleton" style="height:20px;width:46%;margin-bottom:10px"></div>
+        <div class="skeleton" style="height:12px;width:72%;margin-bottom:22px"></div>
+        <div style="display:flex;gap:28px;align-items:flex-end">
+          <div class="skeleton" style="height:44px;width:130px"></div>
+          <div class="skeleton" style="height:30px;width:90px"></div>
+          <div class="skeleton" style="height:30px;width:90px"></div>
+        </div>
+        <div class="skeleton" style="height:26px;margin-top:20px"></div>
+        <div class="skeleton" style="height:34px;margin-top:16px;border-radius:20px"></div>
+      </div>
+      <div class="section"><div class="list">
+        ${[0, 1, 2].map(() => '<div class="skeleton" style="height:38px;margin:8px 14px"></div>').join('')}
+      </div></div>
+    </div>`;
     const o = data.options || {};
     const { days, evs } = maskWindow();
     const recent = evs.slice(0, 60);
@@ -1732,9 +1856,9 @@
           <span class="msk-off-ic">${ic('shield', 22)}</span>
         </div>
         <div class="msk-band">
-          <div class="msk-nums"><span class="msk-num">${data.masked || 0}</span><span class="msk-unit">个本地映射</span></div>
+          <div class="msk-nums"><span class="msk-num" data-count="${data.masked || 0}">${data.masked || 0}</span><span class="msk-unit">个本地映射</span></div>
           <div class="msk-stats">
-            <div class="msk-stat"><b>${total}</b><span>${days} 天脱敏次数</span></div>
+            <div class="msk-stat"><b data-count="${total}" data-msk-total>${total}</b><span>${days} 天脱敏次数</span></div>
             <div class="msk-stat"><b>${enabledRules}</b><span>启用规则组</span></div>
             <div class="msk-stat"><b>${last ? ago(last.at) : '—'}</b><span>最近一次</span></div>
           </div>
@@ -1742,13 +1866,17 @@
         <div class="msk-where">${routeList.length
           ? routeList.map(([r, n]) => `<span class="msk-chip">${esc(r)} <b>${n}</b></span>`).join('')
           : '<span class="msk-hint">还没有请求经过脱敏。与 AI 对话时命中的内容会出现在这里。</span>'}</div>
-        <div class="msk-days" aria-hidden="true">
-          ${bars.map((v, i) => `<span class="msk-day ${v ? '' : 'zero'} ${i === bars.length - 1 ? 'now' : ''}" style="height:${v ? Math.max(5, (v / peak) * 26) : 3}px" title="${v} 处"></span>`).join('')}
+        <div class="msk-days">
+          ${bars.map((v, i) => {
+            const d = new Date(Date.now() - (bars.length - 1 - i) * 86400000);
+            const label = `${d.getMonth() + 1}月${d.getDate()}日 · ${v} 处`;
+            return `<span class="msk-day ${v ? '' : 'zero'} ${i === bars.length - 1 ? 'now' : ''}" tabindex="0" role="img" aria-label="${label}" data-tip="${label}" style="height:${v ? Math.max(5, (v / peak) * 26) : 3}px"></span>`;
+          }).join('')}
         </div>
-        <div class="msk-flow" aria-hidden="true">
-          <div class="msk-flow-node"><b>本机</b></div><div class="msk-flow-link"><i></i></div>
-          <div class="msk-flow-node">脱敏</div><div class="msk-flow-link"><i></i></div>
-          <div class="msk-flow-node">AI 提供商</div><div class="msk-flow-link"><i></i></div>
+        <div class="msk-flow" style="--flow-w:${Math.min(4, 1 + Math.log10(total + 1)).toFixed(1)}px" data-tip="${days} 天共脱敏 ${total} 处">
+          <div class="msk-flow-node"><b>本机</b></div><div class="msk-flow-link"><i style="animation-delay:0s"></i></div>
+          <div class="msk-flow-node">脱敏</div><div class="msk-flow-link"><i style="animation-delay:.45s"></i></div>
+          <div class="msk-flow-node">AI 提供商</div><div class="msk-flow-link"><i style="animation-delay:.9s"></i></div>
           <div class="msk-flow-node">回复还原</div>
         </div>
       </div>
@@ -1774,18 +1902,87 @@
       <div class="section">
         <div class="row-head"><span class="label">最近脱敏</span><span class="spacer"></span>${maskRangeSeg()}<span class="msk-live"><i></i>实时</span></div>
         ${sel ? maskDetailHTML(sel) : ''}
-        <div class="msk-list">
-          ${recent.length ? recent.map((ev) => `<button class="msk-row" data-act="mask-open" data-id="${esc(ev.id)}">
-            <span class="msk-time">${clock(ev.at)}</span>
-            <span class="msk-route">${esc(ev.route || '对话运维')}</span>
-            <span class="msk-model">${esc(ev.model || '')}</span>
-            <span class="msk-kinds">${maskKinds(ev.kinds)}</span>
-            <span class="msk-n">${ev.count}</span>
-            <span class="msk-chev">›</span>
-          </button>`).join('') : `<div class="msk-none">这 ${days} 天还没有脱敏记录。与 AI 对话时，命中敏感内容的请求会出现在这里。</div>`}
+        <div class="msk-list" id="mskList">
+          ${recent.length ? recent.map(maskRowHTML).join('') : `<div class="msk-none">这 ${days} 天还没有脱敏记录。与 AI 对话时，命中敏感内容的请求会出现在这里。</div>`}
         </div>
       </div>
     </div>`;
+  }
+
+  // ---------------------------------------------------------------- motion helpers
+  // Keyed patch: reuse the existing node for each data-key so hover, focus,
+  // scroll and running transitions survive a refresh. Only attributes and
+  // inner HTML are synced, and nodes are moved only when out of order
+  // (moving a node restarts its CSS animations).
+  function patchKeyed(container, htmlList) {
+    if (!container) return;
+    const tpl = document.createElement('template');
+    const existing = new Map();
+    for (const ch of container.children) {
+      if (ch.dataset?.key) existing.set(ch.dataset.key, ch);
+    }
+    const seen = new Set();
+    // FLIP: remember where surviving nodes were, then slide them from
+    // there to their new slot instead of teleporting on reorder.
+    const before = new Map();
+    if (!reducedMotion()) {
+      for (const [k, el] of existing) before.set(k, el.getBoundingClientRect().top);
+    }
+    htmlList.forEach((html, i) => {
+      tpl.innerHTML = String(html).trim();
+      const fresh = tpl.content.firstElementChild;
+      if (!fresh) return;
+      const k = fresh.dataset.key || ('i' + i);
+      seen.add(k);
+      let el = existing.get(k);
+      if (!el) {
+        el = fresh;
+        el.classList.add('enter');
+        setTimeout(() => el.classList.remove('enter'), 450);
+      } else if (el.outerHTML.replace(' enter', '') !== fresh.outerHTML) {
+        for (const a of [...el.attributes]) if (!fresh.hasAttribute(a.name)) el.removeAttribute(a.name);
+        for (const a of fresh.attributes) if (el.getAttribute(a.name) !== a.value) el.setAttribute(a.name, a.value);
+        if (el.innerHTML !== fresh.innerHTML) el.innerHTML = fresh.innerHTML;
+      }
+      if (container.children[i] !== el) container.insertBefore(el, container.children[i] || null);
+    });
+    for (const [k, el] of existing) if (!seen.has(k)) el.remove();
+    while (container.children.length > htmlList.length) container.lastElementChild.remove();
+    if (before.size) {
+      for (const [k, el] of existing) {
+        if (!seen.has(k) || typeof el.animate !== 'function') continue;
+        const dy = (before.get(k) || 0) - el.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1 && Math.abs(dy) < 600) {
+          el.animate(
+            [{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
+            { duration: 320, easing: 'cubic-bezier(.16,1,.3,1)' },
+          );
+        }
+      }
+    }
+  }
+
+  function reducedMotion() {
+    return !!window.asshMotion?.get() || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  // Numbers roll to their new value instead of snapping; a refresh that
+  // changes nothing animates nothing.
+  function countUp(el, to) {
+    if (!el) return;
+    to = Number(to) || 0;
+    const from = Number(el.dataset.v ?? el.textContent) || 0;
+    el.dataset.v = String(to);
+    if (from === to || reducedMotion()) { el.textContent = String(to); return; }
+    const start = performance.now(), dur = 480;
+    cancelAnimationFrame(el._countRaf);
+    const step = (t) => {
+      const p = Math.min(1, (t - start) / dur);
+      const e = 1 - Math.pow(1 - p, 3);
+      el.textContent = String(Math.round(from + (to - from) * e));
+      if (p < 1) el._countRaf = requestAnimationFrame(step);
+    };
+    el._countRaf = requestAnimationFrame(step);
   }
 
   // ---------------------------------------------------------------- routing
@@ -1932,9 +2129,9 @@
     };
   }
   function rtStatsHTML(s) {
-    return `<span class="rt-stat" data-act="rt-errors" title="查看最近一条失败"><b>${s.n}</b><span>请求</span></span>
-      <span class="rt-stat ${s.pending ? 'warm' : ''}"><b>${s.pending}</b><span>审批</span></span>
-      <span class="rt-stat ${s.err ? 'bad' : ''}"><b>${s.err}</b><span>失败</span></span>`;
+    return `<span class="rt-stat" data-stat="n" data-act="rt-errors" data-tip="查看最近一条失败"><b data-count="${s.n}">${s.n}</b><span>请求</span></span>
+      <span class="rt-stat ${s.pending ? 'warm' : ''}" data-stat="pending"><b data-count="${s.pending}">${s.pending}</b><span>审批</span></span>
+      <span class="rt-stat ${s.err ? 'bad' : ''}" data-stat="err"><b data-count="${s.err}">${s.err}</b><span>失败</span></span>`;
   }
   function rtCaption(feed) {
     const r = feed[0];
@@ -1944,6 +2141,37 @@
     if (r.status === 'running') return `${s.label} 的请求正在送往 ${host}…`;
     if (r.kind === 'approval') return `${s.label} 在 ${host} 前停下，等待你批准。`;
     return `最近一条：${s.label} → ${host} · ${rtStatusOf(r)}。`;
+  }
+  // Narration queue: events are told one at a time in the caption, each
+  // given a minimum dwell, instead of overwriting each other mid-sentence.
+  // When the queue drains, the caption returns to the resting summary.
+  function rtNarrate(text) {
+    if (!text || S.page !== 'routing') return;
+    if (!S.rt.narr) S.rt.narr = { q: [], timer: 0, active: false };
+    const n = S.rt.narr;
+    if (n.q[n.q.length - 1] === text) return;
+    n.q.push(text);
+    if (n.q.length > 4) n.q.splice(0, n.q.length - 4);
+    if (!n.active) rtNarrateNext();
+  }
+  function rtNarrateNext() {
+    const n = S.rt.narr;
+    const cap = $('#rtCap');
+    if (!n || !cap) { if (n) n.active = false; return; }
+    const text = n.q.shift();
+    if (!text) {
+      n.active = false;
+      const rest = rtCaption(rtVisible(rtFeed()));
+      if (cap.textContent !== rest) cap.textContent = rest;
+      return;
+    }
+    n.active = true;
+    cap.textContent = text;
+    cap.classList.remove('cap-in');
+    void cap.offsetWidth;
+    cap.classList.add('cap-in');
+    clearTimeout(n.timer);
+    n.timer = setTimeout(rtNarrateNext, Math.max(2200, Math.min(4200, text.length * 110)));
   }
   function rtSourceCounts(feed) {
     const c = {};
@@ -1955,27 +2183,28 @@
   function rtWindowFeed(feed) {
     return S.rt.day ? feed.filter((r) => rtDay(r.at) === S.rt.day) : feed;
   }
-  function rtSrcsHTML(feed) {
+  function rtSrcsList(feed) {
     const counts = rtSourceCounts(feed);
     // Only entrances that have actually carried a request earn a node. A new
     // client appears as soon as its first request arrives, and never before.
     const ids = ['web', 'cli', 'mcp'].filter((id) => (counts[id] || 0) > 0);
     if (!ids.length) {
-      return `<div class="rt-src-idle"><span class="rt-ic" aria-hidden="true">◌</span><b>等待请求</b><small>网页、CLI 或 MCP 用过之后，入口会实时出现在这里。</small></div>`;
+      return [`<div class="rt-src-idle" data-key="src:idle"><span class="rt-ic" aria-hidden="true">◌</span><b>等待请求</b><small>网页、CLI 或 MCP 用过之后，入口会实时出现在这里。</small></div>`];
     }
     return ids.map((id) => {
       const s = rtSrc(id);
       const n = counts[id] || 0;
       const last = feed.find((r) => r.source === id);
-      return `<div class="rt-node rt-src ${S.rt.source === id ? 'on' : ''} ${n ? 'live' : ''}" data-src="${id}" data-act="rt-source" style="--agent:${s.color}">
+      return `<div class="rt-node rt-src ${S.rt.source === id ? 'on' : ''} ${n ? 'live' : ''}" data-key="src:${id}" data-src="${id}" data-act="rt-source" style="--agent:${s.color}">
         <span class="rt-ic">${s.glyph}</span>
         <b>${s.label}</b>
         <small><span class="m">${n} 请求</span><span class="ef">${last ? ago(last.at) : '—'}</span></small>
       </div>`;
-    }).join('');
+    });
   }
-  function rtAcctsHTML(feed, hosts) {
-    if (!hosts.length) return '<li class="rt-idle">没有符合条件的服务器</li>';
+  function rtSrcsHTML(feed) { return rtSrcsList(feed).join(''); }
+  function rtAcctsList(feed, hosts) {
+    if (!hosts.length) return ['<li class="rt-idle" data-key="host:idle">没有符合条件的服务器</li>'];
     const today = S.rt.day || rtToday();
     const counts = hosts.map((h) => feed.filter((r) => r.host === h.name && rtDay(r.at) === today).length);
     const max = Math.max(1, ...counts);
@@ -1985,33 +2214,36 @@
       const last = feed.find((r) => r.host === h.name);
       const word = st === 'run' ? '执行中' : st === 'terminal' ? '终端' : st === 'approval' ? '待审批'
         : st === 'probe' ? '已采集' : isOnline(h) ? '在线' : '离线';
-      return `<li class="rt-acct ${st} ${isOnline(h) ? 'up' : ''}" data-host="${h.id}" data-act="rt-pick-host" style="--agent:${rtHostColor(h.id)}">
+      return `<li class="rt-acct ${st} ${isOnline(h) ? 'up' : ''}" data-key="host:${h.id}" data-host="${h.id}" data-act="rt-pick-host" tabindex="0" style="--agent:${rtHostColor(h.id)}">
         <span class="dot"></span>
         <b><span class="who">${esc(rtName(h.name))}</span><code class="mdl">${esc(rtAddr(h))}</code></b>
         <em>${word}</em>
         <span class="bar"><i style="width:${Math.round((counts[i] / max) * 100)}%"></i></span>
         <span class="pick">${last ? esc(trunc(last.command, 60)) : esc(h.group || '还没有交互')}</span>
       </li>`;
-    }).join('');
+    });
   }
+  function rtAcctsHTML(feed, hosts) { return rtAcctsList(feed, hosts).join(''); }
   function rtReqRow(r) {
     const s = rtSrc(r.source), tone = rtTone(r);
-    return `<button class="rt-req ${tone} ${S.rt.sel === r.id ? 'on' : ''}" data-act="rt-select" data-id="${esc(r.id)}">
+    return `<button class="rt-req ${tone} ${S.rt.sel === r.id ? 'on' : ''}" data-key="req:${esc(r.id)}" data-act="rt-select" data-id="${esc(r.id)}" data-src="${r.source}" data-host="${esc(r.hostId || rtHostByName(r.host)?.id || '')}">
       <span class="at">${clock(r.at)}</span>
       <span class="asked"><i class="ag" style="--agent:${s.color}"></i><span class="ri">${s.glyph}</span><span class="m">${s.label}</span></span>
       <span class="to"><i></i><span class="said">${esc(rtName(r.host || '本机'))} · <span class="mono">${esc(trunc(r.command, 76))}</span></span></span>
       <span class="meta"><span class="pill ${tone}">${rtStatusOf(r)}</span>${r.durationMs ? `<span class="num">${dur(r.durationMs)}</span>` : ''}</span>
     </button>`;
   }
-  function rtReqsHTML(feed) {
-    if (!feed.length) return `<div class="rt-log-empty">这一天还没有请求。换一个日期，或在上方入口里执行一条命令。</div>`;
-    return feed.slice(0, 80).map(rtReqRow).join('');
+  function rtReqsList(feed) {
+    if (!feed.length) return [`<div class="rt-log-empty" data-key="req:empty">这一天还没有请求。换一个日期，或在上方入口里执行一条命令。</div>`];
+    return feed.slice(0, 80).map(rtReqRow);
   }
-  function rtDaysHTML(feed) {
+  function rtReqsHTML(feed) { return rtReqsList(feed).join(''); }
+  function rtDaysList(feed) {
     const keys = [...new Set(feed.map((r) => rtDay(r.at)).filter(Boolean))].slice(0, 7);
-    return `<button class="rt-day ${!S.rt.day ? 'on' : ''}" data-act="rt-day" data-day="">全部 <b>${feed.length}</b></button>` +
-      keys.map((k) => `<button class="rt-day ${S.rt.day === k ? 'on' : ''}" data-act="rt-day" data-day="${k}">${rtDayLabel(k)} <b>${feed.filter((r) => rtDay(r.at) === k).length}</b></button>`).join('');
+    return [`<button class="rt-day ${!S.rt.day ? 'on' : ''}" data-key="day:all" data-act="rt-day" data-day="">全部 <b>${feed.length}</b></button>`]
+      .concat(keys.map((k) => `<button class="rt-day ${S.rt.day === k ? 'on' : ''}" data-key="day:${k}" data-act="rt-day" data-day="${k}">${rtDayLabel(k)} <b>${feed.filter((r) => rtDay(r.at) === k).length}</b></button>`));
   }
+  function rtDaysHTML(feed) { return rtDaysList(feed).join(''); }
   function rtLogHTML(r) {
     if (!r) return `<div class="rt-log-empty">在下方选择一条请求，查看它如何经过本机策略、脱敏与 SSH。</div>`;
     const s = rtSrc(r.source), tone = rtTone(r);
@@ -2070,7 +2302,8 @@
     const feed = rtFeed();
     const req = feed.find((r) => r.id === S.rt.sel) || rtVisible(feed)[0];
     if (req && !S.rt.sel) S.rt.sel = req.id;
-    box.innerHTML = rtLogHTML(req);
+    const html = rtLogHTML(req);
+    if (box._html !== html) { box._html = html; box.innerHTML = html; }
   }
   function applyRoutingSelection() {
     const req = rtFeed().find((r) => r.id === S.rt.sel);
@@ -2083,6 +2316,47 @@
       p.classList.toggle('lit', mine);
       p.classList.toggle('live', !!req && req.status === 'running' && mine);
     }
+  }
+  // Cross-element linked highlight: hovering or focusing a source, host or
+  // request lights its wires and counterparts and dims the rest, so the
+  // eye can follow one route across the whole stage.
+  function rtHighlight(sel) {
+    const stage = $('#rtStage');
+    if (!stage) return;
+    if (!sel) {
+      stage.classList.remove('linking');
+      $$('.rt-src, .rt-acct, .rt-req').forEach((el) => el.classList.remove('linked', 'dimmed'));
+      $$('#rtWires path').forEach((p) => p.classList.remove('linked'));
+      applyRoutingSelection();
+      return;
+    }
+    stage.classList.add('linking');
+    $$('.rt-src').forEach((n) => {
+      const on = sel.src && n.dataset.src === sel.src;
+      n.classList.toggle('linked', !!on);
+      n.classList.toggle('dimmed', !on);
+    });
+    $$('.rt-acct').forEach((li) => {
+      const on = sel.host && li.dataset.host === sel.host;
+      li.classList.toggle('linked', !!on);
+      li.classList.toggle('dimmed', !on);
+    });
+    $$('.rt-req').forEach((b) => {
+      const on = sel.reqId ? b.dataset.id === sel.reqId
+        : (sel.src && b.dataset.src === sel.src) || (sel.host && b.dataset.host === sel.host);
+      b.classList.toggle('linked', !!on);
+      b.classList.toggle('dimmed', !on);
+    });
+    $$('#rtWires path').forEach((p) => {
+      const on = (sel.src && p.dataset.src === sel.src) || (sel.host && p.dataset.host === sel.host);
+      p.classList.toggle('linked', !!on);
+    });
+  }
+  function rtHighlightFrom(el) {
+    if (!el || S.page !== 'routing') return;
+    if (el.classList.contains('rt-src')) rtHighlight({ src: el.dataset.src });
+    else if (el.classList.contains('rt-acct')) rtHighlight({ host: el.dataset.host });
+    else if (el.classList.contains('rt-req')) rtHighlight({ reqId: el.dataset.id, src: el.dataset.src, host: el.dataset.host });
   }
   function selectRouting(id) {
     S.rt.sel = id;
@@ -2100,18 +2374,31 @@
     const vis = rtVisible(feed);
     const hosts = rtHosts();
     if (!S.rt.sel && vis[0]) S.rt.sel = vis[0].id;
-    const srcs = $('#rtSrcs');
-    if (srcs) srcs.innerHTML = rtSrcsHTML(srcFeed);
-    const accts = $('#rtAccts');
-    if (accts) accts.innerHTML = rtAcctsHTML(vis, hosts);
+    // Keyed patches: nodes keep their identity across SSE events, so hover,
+    // focus, scroll position and in-flight transitions are not reset.
+    patchKeyed($('#rtSrcs'), rtSrcsList(srcFeed));
+    patchKeyed($('#rtAccts'), rtAcctsList(vis, hosts));
     const stats = $('#rtStats');
-    if (stats) stats.innerHTML = rtStatsHTML(rtStats(vis));
+    if (stats) {
+      const st = rtStats(vis);
+      if (!stats.querySelector('[data-stat]')) stats.innerHTML = rtStatsHTML(st);
+      for (const k of ['n', 'pending', 'err']) {
+        const wrap = stats.querySelector(`[data-stat="${k}"]`);
+        if (!wrap) continue;
+        wrap.classList.toggle('warm', k === 'pending' && st.pending > 0);
+        wrap.classList.toggle('bad', k === 'err' && st.err > 0);
+        countUp(wrap.querySelector('b'), st[k]);
+      }
+    }
     const cap = $('#rtCap');
-    if (cap) cap.textContent = rtCaption(vis);
+    if (cap && !S.rt.narr?.active && cap.textContent !== rtCaption(vis)) cap.textContent = rtCaption(vis);
     const reqs = $('#rtReqs');
-    if (reqs) reqs.innerHTML = rtReqsHTML(vis);
-    const days = $('#rtDays');
-    if (days) days.innerHTML = rtDaysHTML(feed);
+    if (reqs) {
+      const top = reqs.scrollTop;
+      patchKeyed(reqs, rtReqsList(vis));
+      reqs.scrollTop = top;
+    }
+    patchKeyed($('#rtDays'), rtDaysList(feed));
     const chip = $('#rtHubChip');
     if (chip) chip.textContent = S.live.series.some((x) => x.e) ? '路由中' : '在线';
     renderRoutingLog();
@@ -2146,6 +2433,13 @@
       };
       S.rt.live.unshift(entry);
     }
+    if (entry) {
+      if (kind === 'approval') rtNarrate(`${rtSrc(entry.source).label} 在 ${rtName(entry.host || '本机')} 前停下，等待你批准。`);
+      else if (kind === 'run_start') rtNarrate(`${rtSrc(entry.source).label} 的请求正在送往 ${rtName(entry.host || '本机')}…`);
+      else if (kind === 'run_end') rtNarrate(entry.status === 'success'
+        ? `${rtName(entry.host || '本机')} 执行完成，${dur(entry.durationMs)}。`
+        : `${rtName(entry.host || '本机')} 执行${rtStatusOf(entry)}，已飞回。`);
+    }
     if (S.rt.live.length > 160) S.rt.live.length = 160;
     if (entry) {
       if (!S.rt.pin && S.page === 'routing') S.rt.sel = entry.id;
@@ -2159,130 +2453,334 @@
     const dx = Math.max(24, Math.abs(x2 - x1) * 0.5);
     return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
   }
-  function rtFly(path, color, opts = {}) {
-    const sky = $('#rtSky');
-    if (!sky || !path) return;
-    const d = path.getAttribute('d');
-    if (!d) return;
+  // Packets are a state machine bound to the real request lifecycle, not a
+  // timed decoration: fly to the hub, hold there (amber) while approval is
+  // pending, hold at the host with a ticking elapsed label while the command
+  // runs, then fly back when it actually ends. Failure returns red.
+  function rtPackets() {
+    if (!S.rt.packets) S.rt.packets = new Map();
+    return S.rt.packets;
+  }
+  function rtPacketEl(req) {
     const g = document.createElementNS(RT_NS, 'g');
-    g.setAttribute('class', 'rt-flier' + (opts.back ? ' back' : '') + (opts.err ? ' err' : ''));
-    g.style.setProperty('--agent', color);
+    g.setAttribute('class', 'rt-flier');
+    g.style.setProperty('--agent', rtSrc(req.source).color);
+    const halo = document.createElementNS(RT_NS, 'circle');
+    halo.setAttribute('class', 'pkt-halo');
+    halo.setAttribute('r', '7');
     const pkt = document.createElementNS(RT_NS, 'circle');
     pkt.setAttribute('class', 'pkt');
-    pkt.setAttribute('r', opts.back ? '3.4' : '3');
+    pkt.setAttribute('r', '3.2');
     const chev = document.createElementNS(RT_NS, 'path');
     chev.setAttribute('class', 'rt-chev');
     chev.setAttribute('d', 'M0 0 7 4.5 0 9 2.1 4.5Z');
     chev.setAttribute('transform', 'translate(4.5,-8) scale(.62)');
-    const am = document.createElementNS(RT_NS, 'animateMotion');
-    am.setAttribute('dur', (opts.dur || 900) + 'ms');
-    am.setAttribute('path', d);
-    am.setAttribute('fill', 'freeze');
-    if (opts.back) {
-      am.setAttribute('keyPoints', '1;0');
-      am.setAttribute('keyTimes', '0;1');
-      am.setAttribute('calcMode', 'linear');
-    }
-    g.append(pkt, chev, am);
-    sky.appendChild(g);
-    setTimeout(() => g.remove(), (opts.dur || 900) + 300);
+    const label = document.createElementNS(RT_NS, 'text');
+    label.setAttribute('class', 'pkt-time');
+    label.setAttribute('x', '9');
+    label.setAttribute('y', '-6');
+    g.append(halo, pkt, chev, label);
+    return { g, label };
   }
-  function rtSpawn(req) {
-    if (!req) return;
+  function rtPlace(pkt, path, atEnd) {
+    if (!path) return;
+    const len = path.getTotalLength();
+    const pt = path.getPointAtLength(atEnd ? len : 0);
+    pkt.el.setAttribute('transform', `translate(${pt.x},${pt.y})`);
+  }
+  function rtFlyAlong(path, pkt, reverse, dur = 620) {
+    return new Promise((resolve) => {
+      if (!path || reducedMotion()) { rtPlace(pkt, path, !reverse); resolve(); return; }
+      const len = path.getTotalLength();
+      const t0 = performance.now();
+      const step = (t) => {
+        if (!pkt.alive) { resolve(); return; }
+        const p = Math.min(1, (t - t0) / dur);
+        const e = 1 - Math.pow(1 - p, 3);
+        const pt = path.getPointAtLength((reverse ? 1 - e : e) * len);
+        pkt.el.setAttribute('transform', `translate(${pt.x},${pt.y})`);
+        if (p < 1) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  // One shared ticker for held packets: elapsed labels and the hold pulse.
+  function rtPacketTicker() {
+    if (S.rt.pktRaf) return;
+    const tick = () => {
+      S.rt.pktRaf = 0;
+      let holding = false;
+      for (const pkt of rtPackets().values()) {
+        if (!pkt.phase.startsWith('hold')) continue;
+        holding = true;
+        const sec = Math.max(0, Math.floor((Date.now() - pkt.since) / 1000));
+        const txt = pkt.phase === 'hold-hub' ? `等待审批 ${sec}s` : `${sec}s`;
+        if (pkt.label.textContent !== txt) pkt.label.textContent = txt;
+      }
+      if (holding && !document.hidden) S.rt.pktRaf = requestAnimationFrame(tick);
+      else if (holding) S.rt.pktRaf = setTimeout(tick, 1000);
+    };
+    S.rt.pktRaf = requestAnimationFrame(tick);
+  }
+  function rtHold(pkt, phase, path) {
+    pkt.phase = phase;
+    pkt.since = Date.now();
+    pkt.el.classList.add('hold');
+    pkt.el.classList.toggle('waiting', phase === 'hold-hub');
+    rtPlace(pkt, path, true);
+    rtPacketTicker();
+  }
+  function rtDropPacket(pkt) {
+    pkt.alive = false;
+    pkt.el.remove();
+    for (const [k, v] of rtPackets()) if (v === pkt) rtPackets().delete(k);
+  }
+  async function rtSpawn(req) {
+    if (!req || S.page !== 'routing') return;
+    const sky = $('#rtSky');
+    if (!sky) return;
+    const packets = rtPackets();
+    // Adopt a packet held at the hub for this approval: the run that follows
+    // is the same request continuing, not a second flight.
+    if (req.status === 'running') {
+      for (const pkt of packets.values()) {
+        if (pkt.phase === 'hold-hub' && (pkt.approvalId && pkt.approvalId === req.approvalId
+          || (pkt.req.host === req.host && pkt.req.command === req.command))) {
+          packets.delete(pkt.req.id);
+          pkt.req = req;
+          packets.set(req.id, pkt);
+          pkt.el.classList.remove('waiting');
+          await rtFlyAlong((S.rt.paths || {})['h:' + (req.hostId || rtHostByName(req.host)?.id || '')], pkt, false);
+          if (pkt.alive) rtHold(pkt, 'hold-host', (S.rt.paths || {})['h:' + (req.hostId || rtHostByName(req.host)?.id || '')]);
+          return;
+        }
+      }
+    }
+    if (packets.has(req.id)) return;
+    if (req.approvalId && [...packets.values()].some((p) => p.approvalId === req.approvalId)) return;
     const paths = S.rt.paths || {};
     const hostId = req.hostId || rtHostByName(req.host)?.id || '';
     const sp = paths['s:' + req.source];
     const hp = paths['h:' + hostId];
-    const color = rtSrc(req.source).color;
+    const { g, label } = rtPacketEl(req);
+    sky.appendChild(g);
+    const pkt = { el: g, label, req, approvalId: req.approvalId || '', phase: 'fly', since: Date.now(), alive: true };
+    packets.set(req.id, pkt);
+    const pending = req.kind === 'approval' || req.status === 'pending';
+    await rtFlyAlong(sp, pkt, false);
+    if (!pkt.alive) return;
+    if (pending) { rtHold(pkt, 'hold-hub', sp); return; }
+    await rtFlyAlong(hp, pkt, false);
+    if (!pkt.alive) return;
+    if (req.status === 'running') { rtHold(pkt, 'hold-host', hp); return; }
+    // One-shot events (terminal, probe, replay): arrive, linger a beat, fade.
+    pkt.phase = 'done';
+    setTimeout(() => { g.classList.add('fade'); setTimeout(() => rtDropPacket(pkt), 350); }, 420);
+  }
+  async function rtPacketFinish(req) {
+    const packets = rtPackets();
+    let pkt = packets.get(req.id);
+    if (!pkt) {
+      for (const p of packets.values()) if (p.approvalId && p.approvalId === req.approvalId) pkt = p;
+    }
+    const paths = S.rt.paths || {};
+    const hostId = req.hostId || rtHostByName(req.host)?.id || '';
+    const sp = paths['s:' + req.source];
+    const hp = paths['h:' + hostId];
     const err = ['failed', 'timeout', 'denied', 'error'].includes(req.status);
-    if (req.status === 'running' || req.kind !== 'run') {
-      if (sp) rtFly(sp, color, { dur: 820 });
-      if (hp) setTimeout(() => rtFly(hp, color, { dur: 820 }), 300);
+    if (!pkt) {
+      // Page opened after the command started: still show the return leg.
+      const sky = $('#rtSky');
+      if (!sky) return;
+      const { g, label } = rtPacketEl(req);
+      g.classList.add('back');
+      if (err) g.classList.add('err');
+      sky.appendChild(g);
+      pkt = { el: g, label, req, approvalId: '', phase: 'back', since: Date.now(), alive: true };
+      packets.set(req.id, pkt);
+      rtPlace(pkt, hp, true);
+    }
+    pkt.phase = 'back';
+    pkt.label.textContent = '';
+    pkt.el.classList.remove('hold', 'waiting');
+    pkt.el.classList.add('back');
+    if (err) pkt.el.classList.add('err', 'shake');
+    await rtFlyAlong(hp, pkt, true, 560);
+    await rtFlyAlong(sp, pkt, true, 560);
+    rtDropPacket(pkt);
+  }
+  function rtApprovalDecided(d) {
+    if (S.page !== 'routing') return;
+    for (const pkt of rtPackets().values()) {
+      if (pkt.phase !== 'hold-hub') continue;
+      if (d.id && pkt.approvalId && pkt.approvalId !== d.id) continue;
+      if (d.status === 'denied') {
+        rtPacketFinish({ ...pkt.req, status: 'denied' });
+      }
+      // Approved: stay held at the hub until the run_start adopts the packet.
       return;
     }
-    if (hp) setTimeout(() => rtFly(hp, color, { dur: 760, back: true, err }), 60);
-    if (sp) setTimeout(() => rtFly(sp, color, { dur: 760, back: true, err }), 360);
   }
   function mountRouting(spawn) {
     const stage = $('#rtStage');
     const wires = $('#rtWires');
     const sky = $('#rtSky');
     if (!stage || !wires || !sky) return;
+    // Redraw wires when the stage itself resizes (window, sidebar, fonts),
+    // not only when data changes.
+    if (S.rt.roStage !== stage) {
+      S.rt.ro?.disconnect();
+      S.rt.roStage = stage;
+      let queued = false;
+      S.rt.ro = new ResizeObserver(() => {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(() => { queued = false; if (S.page === 'routing') mountRouting(); });
+      });
+      S.rt.ro.observe(stage);
+    }
     const sr = stage.getBoundingClientRect();
     const hub = $('#rtHub');
     const hr = hub?.getBoundingClientRect();
     const hubL = { x: hr ? hr.left - sr.left : 0, y: hr ? hr.top - sr.top + hr.height / 2 : 0 };
     const hubR = { x: hr ? hr.right - sr.left : 0, y: hubL.y };
-    wires.innerHTML = '';
+    // Wires are persistent too: reuse each path by key, update only its d.
+    if (!S.rt.wireEls || S.rt.wireSvg !== wires) { S.rt.wireEls = new Map(); S.rt.wireSvg = wires; }
+    const seen = new Set();
+    const upsert = (key, d, dataset, color) => {
+      seen.add(key);
+      let p = S.rt.wireEls.get(key);
+      if (!p) {
+        p = document.createElementNS(RT_NS, 'path');
+        Object.assign(p.dataset, dataset);
+        p.style.setProperty('--agent', color);
+        wires.appendChild(p);
+        S.rt.wireEls.set(key, p);
+      }
+      if (p.getAttribute('d') !== d) p.setAttribute('d', d);
+      S.rt.paths[key] = p;
+    };
     S.rt.paths = {};
     for (const n of stage.querySelectorAll('.rt-src[data-src]')) {
       const r = n.getBoundingClientRect();
-      const p = document.createElementNS(RT_NS, 'path');
-      p.setAttribute('d', rtWire(r.right - sr.left, r.top - sr.top + r.height / 2, hubL.x, hubL.y));
-      p.dataset.src = n.dataset.src;
-      p.style.setProperty('--agent', rtSrc(n.dataset.src).color);
-      wires.appendChild(p);
-      S.rt.paths['s:' + n.dataset.src] = p;
+      upsert('s:' + n.dataset.src,
+        rtWire(r.right - sr.left, r.top - sr.top + r.height / 2, hubL.x, hubL.y),
+        { src: n.dataset.src }, rtSrc(n.dataset.src).color);
     }
     for (const li of stage.querySelectorAll('.rt-acct[data-host]')) {
       const r = li.getBoundingClientRect();
-      const p = document.createElementNS(RT_NS, 'path');
-      p.setAttribute('d', rtWire(hubR.x, hubR.y, r.left - sr.left, r.top - sr.top + r.height / 2));
-      p.dataset.host = li.dataset.host;
-      p.style.setProperty('--agent', rtHostColor(li.dataset.host));
-      wires.appendChild(p);
-      S.rt.paths['h:' + li.dataset.host] = p;
+      upsert('h:' + li.dataset.host,
+        rtWire(hubR.x, hubR.y, r.left - sr.left, r.top - sr.top + r.height / 2),
+        { host: li.dataset.host }, rtHostColor(li.dataset.host));
+    }
+    for (const [key, p] of S.rt.wireEls) {
+      if (!seen.has(key)) { p.remove(); S.rt.wireEls.delete(key); }
     }
     applyRoutingSelection();
-    if (spawn) rtSpawn(spawn);
-    else {
-      // Anything still running gets a flight on first draw, so a page opened
-      // mid-command shows the request on its way rather than a still stage.
-      const running = rtVisible(rtFeed()).filter((r) => r.status === 'running').slice(0, 4);
-      running.forEach((r, i) => setTimeout(() => rtSpawn(r), i * 120));
+    if (spawn) {
+      if (spawn.status === 'running' || spawn.kind === 'approval' || spawn.status === 'pending') rtSpawn(spawn);
+      else if (spawn.kind === 'run' && !S.rt.replaying) rtPacketFinish(spawn);
+      else rtSpawn(spawn);
+    } else {
+      // Sync packets with reality on (re)draw: anything running or waiting
+      // gets a held packet; finished ones are left alone.
+      const live = rtVisible(rtFeed()).filter((r) => r.status === 'running'
+        || ((r.kind === 'approval' || r.status === 'pending') && rtPendingApproval(r))).slice(0, 6);
+      live.forEach((r, i) => setTimeout(() => rtSpawn(r), i * 110));
     }
   }
 
   // ---------- replay ----------
+  // Scrubbable replay: a range slider seeks to any request, play/pause and
+  // prev/next step through, and the dwell between events is mapped from
+  // the real timestamp gap (log-compressed, with the skipped span named)
+  // instead of a fixed metronome.
+  function rpGapLabel(ms) {
+    const sec = Math.round(ms / 1000);
+    if (sec < 90) return `+${sec} 秒`;
+    if (sec < 5400) return `+${Math.round(sec / 60)} 分钟`;
+    if (sec < 172800) return `+${(sec / 3600).toFixed(1)} 小时`;
+    return `+${Math.round(sec / 86400)} 天`;
+  }
   function routingReplayHTML() {
     const rp = S.rt.replay;
     if (!rp) return '';
     const cur = rp.list[Math.min(rp.i, rp.list.length - 1)];
     return `<div class="rt-replay" id="rtReplay">
-      <div class="rp-top"><span class="rp-tag">回放</span><b class="rp-clock">${clock(cur?.at)}</b><small class="rp-day">${rp.day ? rtDayLabel(rp.day) : '全部'}</small><span class="rp-skip">${Math.min(rp.i + 1, rp.list.length)} / ${rp.list.length}</span><span class="spacer"></span><button class="text" data-act="rt-replay-speed">${rp.speed}×</button><button class="text" data-act="rt-replay-stop">停止</button></div>
-      <div class="rp-track"><i style="width:${Math.round(((rp.i + 1) / Math.max(1, rp.list.length)) * 100)}%"></i></div>
+      <div class="rp-top"><span class="rp-tag ${rp.playing ? '' : 'paused'}">回放</span><b class="rp-clock">${clock(cur?.at)}</b><small class="rp-day">${rp.day ? rtDayLabel(rp.day) : '全部'}</small><span class="rp-skip" id="rpSkip"></span><span class="rp-pos" id="rpPos">${Math.min(rp.i + 1, rp.list.length)} / ${rp.list.length}</span><span class="spacer"></span>
+      <button class="text" data-act="rt-replay-prev" data-tip="上一条">‹</button>
+      <button class="text" data-act="rt-replay-toggle">${rp.playing ? '暂停' : '播放'}</button>
+      <button class="text" data-act="rt-replay-next" data-tip="下一条">›</button>
+      <button class="text" data-act="rt-replay-speed">${rp.speed}×</button>
+      <button class="text" data-act="rt-replay-stop">停止</button></div>
+      <input class="rp-scrub" id="rpScrub" type="range" min="0" max="${rp.list.length - 1}" step="1" value="${rp.i}" aria-label="回放进度">
     </div>`;
+  }
+  function paintReplay() {
+    const rp = S.rt.replay;
+    if (!rp) return;
+    const cur = rp.list[Math.min(rp.i, rp.list.length - 1)];
+    const clockEl = $('.rp-clock');
+    if (clockEl) clockEl.textContent = clock(cur?.at);
+    const pos = $('#rpPos');
+    if (pos) pos.textContent = `${Math.min(rp.i + 1, rp.list.length)} / ${rp.list.length}`;
+    const scrub = $('#rpScrub');
+    if (scrub && document.activeElement !== scrub) scrub.value = String(rp.i);
+    const toggle = $('[data-act="rt-replay-toggle"]');
+    if (toggle) toggle.textContent = rp.playing ? '暂停' : '播放';
+    $('.rp-tag')?.classList.toggle('paused', !rp.playing);
+    const skip = $('#rpSkip');
+    if (skip) {
+      const prev = rp.list[rp.i - 1];
+      const gap = prev && cur ? new Date(cur.at) - new Date(prev.at) : 0;
+      skip.textContent = gap > 60000 ? rpGapLabel(gap) : '';
+    }
+  }
+  function rpShow(i) {
+    const rp = S.rt.replay;
+    if (!rp) return;
+    rp.i = Math.max(0, Math.min(rp.list.length - 1, i));
+    const r = rp.list[rp.i];
+    if (r) {
+      S.rt.sel = r.id;
+      rtRefresh(r);
+      rtNarrate(`${clock(r.at)} · ${rtSrc(r.source).label} → ${rtName(r.host || '本机')} · ${rtStatusOf(r)}`);
+    }
+    paintReplay();
+  }
+  function rpSchedule() {
+    const rp = S.rt.replay;
+    if (!rp || !rp.playing) return;
+    clearTimeout(rp.timer);
+    if (rp.i >= rp.list.length - 1) {
+      rp.timer = setTimeout(() => stopReplay(true), 1200 / rp.speed);
+      return;
+    }
+    const cur = rp.list[rp.i];
+    const next = rp.list[rp.i + 1];
+    const gapSec = Math.max(0, (new Date(next.at) - new Date(cur.at)) / 1000);
+    const dwell = Math.max(380, Math.min(2400, 420 + Math.log10(1 + gapSec) * 520)) / rp.speed;
+    rp.timer = setTimeout(() => { rpShow(rp.i + 1); rpSchedule(); }, dwell);
   }
   function startReplay() {
     stopReplay(false);
     if (S.rt.day && !rtVisible(rtFeed()).some((r) => rtDay(r.at) === S.rt.day)) S.rt.day = '';
     const list = rtVisible(rtFeed()).slice().reverse();
     if (!list.length) { toast('没有可回放的请求', '', 'warn'); return; }
-    S.rt.replay = { list, i: 0, speed: S.rt.replaySpeed || 1, day: S.rt.day, timer: 0 };
-    const step = () => {
-      const rp = S.rt.replay;
-      if (!rp) return;
-      const r = rp.list[rp.i];
-      if (r) {
-        S.rt.sel = r.id;
-        rtRefresh(r);
-        const slot = $('#rtReplaySlot');
-        if (slot) slot.innerHTML = routingReplayHTML();
-      }
-      rp.i++;
-      if (rp.i >= rp.list.length) { rp.timer = setTimeout(() => stopReplay(true), 900 / rp.speed); return; }
-      rp.timer = setTimeout(step, 1400 / rp.speed);
-    };
-    step();
-    // The replay controls live near the top of the routing stage while the
-    // button that starts them sits beside the request list further down.
-    // Bring the panel into view so starting a replay visibly does something.
+    S.rt.replay = { list, i: 0, speed: S.rt.replaySpeed || 1, day: S.rt.day, timer: 0, playing: true };
+    S.rt.replaying = true;
+    const slot = $('#rtReplaySlot');
+    if (slot) slot.innerHTML = routingReplayHTML();
+    rpShow(0);
+    rpSchedule();
     requestAnimationFrame(() => $('#rtReplay')?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   }
   function stopReplay(keep) {
     const rp = S.rt.replay;
     if (rp?.timer) clearTimeout(rp.timer);
     S.rt.replay = null;
+    S.rt.replaying = false;
     if (!keep) S.rt.sel = '';
     const slot = $('#rtReplaySlot');
     if (slot) slot.innerHTML = '';
@@ -2371,7 +2869,7 @@
         <div class="rt-top">
           <div class="rt-toprow">
             <div class="rt-what">现在：<b>${S.rt.group ? esc(S.rt.group) : S.rt.source ? rtSrc(S.rt.source).label + ' 入口' : '全部入口与服务器'}</b>${S.rt.group ? ' · ' + hosts.length + ' 台服务器' : ''}</div>
-            <button class="text rt-depth" data-act="rt-depth" title="改变舞台上显示的服务器">${depth} <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button>
+            <button class="text rt-depth" data-act="rt-depth" data-tip="改变舞台上显示的服务器">${depth} <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button>
           </div>
           <p class="rt-mode">来自网页、CLI 与 MCP 的请求共用同一套本机策略；使用过的入口才会出现在左侧。AI 对话与网页终端归到发起它的客户端。</p>
         </div>
@@ -2443,7 +2941,7 @@
     return `<div class="set-seg">${opts.map(([v, label]) => `<button type="button" class="${cur === v ? 'on' : ''}" data-act="${act}" data-v="${v}">${label}</button>`).join('')}</div>`;
   }
   function setSwitch(act, on, title = '') {
-    return `<label class="switch" title="${esc(title)}"><input type="checkbox" data-act="${act}" ${on ? 'checked' : ''}><i></i></label>`;
+    return `<label class="switch" ${title ? `data-tip="${esc(title)}"` : ''}><input type="checkbox" data-act="${act}" ${on ? 'checked' : ''}><i></i></label>`;
   }
   function aiModelOptions(cur) {
     const list = (S.aiModels || []).slice();
@@ -2977,10 +3475,24 @@
       const rp = S.rt.replay;
       const next = (rp?.speed || S.rt.replaySpeed || 1) === 1 ? 2 : (rp?.speed || 1) === 2 ? 4 : 1;
       S.rt.replaySpeed = next;
-      if (rp) { rp.speed = next; if (rp.timer) clearTimeout(rp.timer); }
+      if (rp) rp.speed = next;
       const slot = $('#rtReplaySlot');
       if (slot) slot.innerHTML = routingReplayHTML();
+      paintReplay();
+      rpSchedule();
     },
+    'rt-replay-toggle': () => {
+      const rp = S.rt.replay;
+      if (!rp) return;
+      rp.playing = !rp.playing;
+      if (!rp.playing) clearTimeout(rp.timer);
+      const slot = $('#rtReplaySlot');
+      if (slot) slot.innerHTML = routingReplayHTML();
+      paintReplay();
+      rpSchedule();
+    },
+    'rt-replay-prev': () => { const rp = S.rt.replay; if (rp) { rp.playing = false; clearTimeout(rp.timer); rpShow(rp.i - 1); const slot = $('#rtReplaySlot'); if (slot) slot.innerHTML = routingReplayHTML(); paintReplay(); } },
+    'rt-replay-next': () => { const rp = S.rt.replay; if (rp) { rp.playing = false; clearTimeout(rp.timer); rpShow(rp.i + 1); const slot = $('#rtReplaySlot'); if (slot) slot.innerHTML = routingReplayHTML(); paintReplay(); } },
     'rt-errors': () => {
       const bad = rtVisible(rtFeed()).find((r) => ['failed', 'timeout', 'denied', 'error'].includes(r.status));
       if (bad) selectRouting(bad.id);
@@ -3278,6 +3790,16 @@
       return;
     }
     el.innerHTML = view();
+    // Entrance stagger only when the page actually changed; a same-page
+    // re-render must not replay it under the reader.
+    if (S._renderedPage !== S.page) {
+      S._renderedPage = S.page;
+      const enter = el.querySelector('.page-enter');
+      if (enter && !reducedMotion()) {
+        enter.classList.add('stagger');
+        [...enter.children].slice(0, 14).forEach((ch, i) => ch.style.setProperty('--i', String(i)));
+      }
+    }
     postRender();
   }
 
@@ -3300,6 +3822,10 @@
         });
       };
     }
+    $$('[data-count]').forEach((el) => {
+      if (el.dataset.v === undefined) { el.dataset.v = '0'; el.textContent = '0'; }
+      countUp(el, Number(el.dataset.count) || 0);
+    });
     if (S.page === 'overview') { seedLive(); paintLive(); }
     if (S.page === 'routing') mountRouting();
     if (S.page === 'insights') {
@@ -3409,6 +3935,25 @@
       }
     });
 
+    // Linked highlight follows pointer and keyboard focus alike.
+    const linkSel = '.rt-src, .rt-acct, .rt-req';
+    document.addEventListener('pointerover', (e) => {
+      const el = e.target.closest?.(linkSel);
+      if (el) rtHighlightFrom(el);
+    });
+    document.addEventListener('pointerout', (e) => {
+      const el = e.target.closest?.(linkSel);
+      if (el && !el.contains(e.relatedTarget)) rtHighlight(null);
+    });
+    document.addEventListener('focusin', (e) => {
+      const el = e.target.closest?.(linkSel);
+      if (el) rtHighlightFrom(el);
+    });
+    document.addEventListener('focusout', (e) => {
+      const el = e.target.closest?.(linkSel);
+      if (el && !el.contains(e.relatedTarget)) rtHighlight(null);
+    });
+
     document.addEventListener('submit', (e) => {
       const form = e.target.closest('form[data-form]');
       if (!form) return;
@@ -3447,6 +3992,9 @@
         S.histFilter.q = t.value;
         clearTimeout(S.histQTimer);
         S.histQTimer = setTimeout(() => loadHistory().then(render), 320);
+      } else if (t.id === 'rpScrub') {
+        const rp = S.rt.replay;
+        if (rp) { rp.playing = false; clearTimeout(rp.timer); rpShow(Number(t.value)); }
       } else if (t.id === 'chatInput') {
         autoGrow(t);
       } else if (t.id === 'paletteInput') {
@@ -3474,6 +4022,28 @@
         if (S.drawer) { e.preventDefault(); closeDrawer(); return; }
         if (S.activityOpen) { e.preventDefault(); setActivity(false); return; }
         if (document.body.classList.contains('menu')) document.body.classList.remove('menu');
+        return;
+      }
+      // Arrow-key navigation in the routing request/host lists: moving
+      // focus also selects, so the log and stage follow the keyboard.
+      const navEl = e.target.closest?.('.rt-req, .rt-acct');
+      if (navEl && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        const items = $$(navEl.classList.contains('rt-req') ? '.rt-req' : '.rt-acct');
+        const i = items.indexOf(navEl);
+        const next = e.key === 'Home' ? items[0]
+          : e.key === 'End' ? items[items.length - 1]
+          : items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+        if (next) {
+          next.focus();
+          next.scrollIntoView({ block: 'nearest' });
+          if (next.classList.contains('rt-req')) selectRouting(next.dataset.id);
+        }
+        return;
+      }
+      if (navEl?.classList.contains('rt-acct') && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        ACTIONS['rt-pick-host']?.(navEl);
         return;
       }
       if (t(e, 'paletteInput')) {
@@ -3522,6 +4092,10 @@
       if (window.innerWidth > 900) document.body.classList.remove('menu');
     });
     window.addEventListener('beforeunload', () => disposeTerminal());
+    document.addEventListener('visibilitychange', () => {
+      document.body.classList.toggle('tab-hidden', document.hidden);
+      if (!document.hidden) rtPacketTicker();
+    });
   }
 
   function t(e, id) { return e.target && e.target.id === id; }
@@ -3530,6 +4104,7 @@
   async function boot() {
     try { S.setTab = localStorage.getItem('assh.setTab') || 'general'; } catch (_) {}
     bindGlobal();
+    bindTips();
     syncThemeButton();
     startLive();
     setTimeout(() => wagLogo(), 650);
