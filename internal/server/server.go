@@ -146,6 +146,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/ai/settings", g(s.aiSettings))
 	mux.HandleFunc("PUT /api/ai/settings", g(s.saveAISettings))
 	mux.HandleFunc("POST /api/ai/models", g(s.aiModels))
+	mux.HandleFunc("POST /api/ai/test", g(s.aiTest))
 	mux.HandleFunc("GET /api/chat/sessions", g(s.chatSessions))
 	mux.HandleFunc("POST /api/chat/sessions", g(s.newChatSession))
 	mux.HandleFunc("DELETE /api/chat/sessions/{id}", g(s.deleteChatSession))
