@@ -4,9 +4,8 @@ assh 以 MIT 许可发布。它站在一些优秀项目与开源社区的肩膀�
 
 ## 设计参考
 
-- **Magpie** — SSH / AI 运维工具，MIT，Copyright (c) 2026 yetone。
-  assh 的浅色/深色设计令牌、圆角/阴影/胶囊样式与页面动效节奏在早期参考了 Magpie 的 `app.css`；assh 的品牌标记、路由舞台图形与全部关键帧均为 assh 自绘，不使用 Magpie 的 logo 或动画资产。assh 的后端、数据模型、脱敏引擎、审批 Gate 与插件协议均为独立实现，不复用 Magpie 源码。
-  <https://github.com/k8gege/magpie>
+- **Magpie**（yetone，MIT）— 前端设计与动效的灵感来源之一。未使用其源码或资产。
+  <https://github.com/yetone/magpie>
 
 - **Warpgate / Teleport / sshwifty / ttyd** — 产品与协议设计的调研对象（访问治理、Web 终端、审计）。未复制代码。
 
