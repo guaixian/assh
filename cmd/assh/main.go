@@ -639,11 +639,13 @@ func cmdChat(args []string) {
 		msg = "请先列出所有服务器，给出当前健康概览。"
 	}
 	opt := ai.ChatOptions{Actor: "cli", Via: "cli", AutoApprove: *yes || a.DB.Setting("security.approvals") == "auto"}
+	streamed := false
 	opt.Emit = func(kind string, data any) {
 		switch kind {
 		case "delta":
 			if m, ok := data.(map[string]any); ok {
-				if s, ok := m["text"].(string); ok {
+				if s, ok := m["text"].(string); ok && s != "" {
+					streamed = true
 					fmt.Print(s)
 				}
 			}
@@ -680,7 +682,7 @@ func cmdChat(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	if res.Message != "" {
+	if res.Message != "" && !streamed {
 		fmt.Println(res.Message)
 	}
 }

@@ -221,15 +221,17 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 	sid := req.SessionID
 	if sid == "" {
 		sid = util.ID("chat")
-		title := strings.TrimSpace(req.Message)
-		if len([]rune(title)) > 32 {
-			title = string([]rune(title)[:32])
-		}
-		if title == "" {
-			title = "新的运维对话"
-		}
-		_ = e.db.SaveChatSession(&store.ChatSession{ID: sid, Title: title})
 	}
+	// A stale/deleted session id must not orphan the messages: ensure
+	// the session row exists so the conversation stays findable.
+	title := strings.TrimSpace(req.Message)
+	if len([]rune(title)) > 32 {
+		title = string([]rune(title)[:32])
+	}
+	if title == "" {
+		title = "新的运维对话"
+	}
+	_ = e.db.EnsureChatSession(sid, title)
 	opt.Emit("session", map[string]any{"id": sid})
 
 	prior, _ := e.db.ChatMessages(sid)
@@ -263,8 +265,12 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 		// Redact the whole outbound context on every turn. Tool output is
 		// already masked, but a user may have typed a key by hand since.
 		out := redactMessages(e.redact, msgs)
-		totalMasked += out.masked
-		if out.masked > 0 {
+		if round == 0 {
+			// Later rounds re-redact the same context; counting again
+			// would multiply masking records for one request.
+			totalMasked += out.masked
+		}
+		if round == 0 && out.masked > 0 {
 			opt.Emit("masked", map[string]any{"count": out.masked, "hits": out.hits, "text": out.sample})
 		}
 		stream := &deltaRestorer{e: e.redact}
@@ -891,13 +897,7 @@ func (e *Engine) execute(ctx context.Context, h store.Host, command string, time
 	step["runId"] = run.ID
 	step["status"] = "running"
 	opt.Emit("run_start", run)
-	var sb strings.Builder
 	res, err := e.mgr.Exec(ctx, h, command, timeout, func(stream, chunk string) {
-		if stream == "stdout" {
-			sb.WriteString(chunk)
-		} else {
-			sb.WriteString(chunk)
-		}
 		opt.Emit("run_output", map[string]any{"runId": run.ID, "stream": stream, "chunk": chunk})
 	})
 	run.Stdout, run.Stderr, run.ExitCode = res.Stdout, res.Stderr, res.ExitCode

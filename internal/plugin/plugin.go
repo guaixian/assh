@@ -120,7 +120,14 @@ func (m *Manager) Discover() []*Manifest {
 	for _, mf := range out {
 		m.cache[mf.ID] = mf
 	}
-	return out
+	// Return copies: callers annotate Enabled etc. and must not race
+	// with concurrent readers of the cached manifests.
+	copies := make([]*Manifest, len(out))
+	for i, mf := range out {
+		c := *mf
+		copies[i] = &c
+	}
+	return copies
 }
 
 func (m *Manager) Get(id string) (*Manifest, bool) {

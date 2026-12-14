@@ -82,6 +82,7 @@ func (s *Server) handle(req request) {
 			"capabilities": map[string]any{
 				"tools":     map[string]any{"listChanged": false},
 				"resources": map[string]any{"listChanged": false},
+				"prompts":   map[string]any{"listChanged": false},
 			},
 			"serverInfo": map[string]any{"name": "assh", "version": s.deps.Version},
 		})

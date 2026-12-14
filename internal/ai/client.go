@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -121,6 +122,48 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 		return Turn{}, fmt.Errorf("provider %s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 	var t Turn
+	if strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		// Gateway ignored stream:true and answered with plain JSON.
+		var raw struct {
+			Choices []struct {
+				Message struct {
+					Content   string `json:"content"`
+					Reasoning string `json:"reasoning_content"`
+					ToolCalls []struct {
+						ID       string `json:"id"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"message"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+			Usage struct {
+				PromptTokens     int `json:"prompt_tokens"`
+				CompletionTokens int `json:"completion_tokens"`
+			} `json:"usage"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&raw); err != nil {
+			return t, err
+		}
+		t.PromptTok, t.OutputTok = raw.Usage.PromptTokens, raw.Usage.CompletionTokens
+		if len(raw.Choices) > 0 {
+			m := raw.Choices[0].Message
+			t.Content = m.Content
+			if t.Content == "" {
+				t.Content = m.Reasoning
+			}
+			t.Finish = raw.Choices[0].FinishReason
+			for _, tc := range m.ToolCalls {
+				t.ToolCalls = append(t.ToolCalls, ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
+			}
+		}
+		if t.Content != "" && onDelta != nil {
+			onDelta(t.Content)
+		}
+		return t, nil
+	}
 	reasoning := ""
 	type acc struct {
 		id, name, args string
@@ -206,7 +249,12 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 	if err := sc.Err(); err != nil && !errors.Is(err, context.Canceled) {
 		return t, err
 	}
-	for i := 0; i < len(calls); i++ {
+	idx := make([]int, 0, len(calls))
+	for i := range calls {
+		idx = append(idx, i)
+	}
+	sort.Ints(idx)
+	for _, i := range idx {
 		if a := calls[i]; a != nil && a.name != "" {
 			t.ToolCalls = append(t.ToolCalls, ToolCall{ID: a.id, Name: a.name, Arguments: a.args})
 		}

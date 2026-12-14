@@ -373,6 +373,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	// replay recent
 	writeSSE(w, "hello", map[string]any{"ok": true, "version": s.Version})
 	for _, ev := range s.Hub.Recent() {
+		// Chat stream fragments must not replay: a reconnecting tab
+		// would append them again and duplicate the bubble text.
+		if ev.Type == "chat_delta" || ev.Type == "chat_tool_start" || ev.Type == "chat_tool_result" {
+			continue
+		}
 		writeSSE(w, ev.Type, ev.Data)
 	}
 	fl.Flush()
