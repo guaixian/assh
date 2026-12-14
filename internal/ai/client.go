@@ -121,6 +121,7 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 		return Turn{}, fmt.Errorf("provider %s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 	var t Turn
+	reasoning := ""
 	type acc struct {
 		id, name, args string
 	}
@@ -140,6 +141,7 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 			Choices []struct {
 				Delta struct {
 					Content   string `json:"content"`
+					Reasoning string `json:"reasoning_content"`
 					ToolCalls []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -173,6 +175,9 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 			t.CachedTok = ev.Usage.PromptTokensDetails.CachedTokens
 		}
 		for _, ch := range ev.Choices {
+			if ch.Delta.Reasoning != "" {
+				reasoning += ch.Delta.Reasoning
+			}
 			if ch.Delta.Content != "" {
 				t.Content += ch.Delta.Content
 				if onDelta != nil {
@@ -204,6 +209,13 @@ func (p Provider) streamOpenAI(ctx context.Context, msgs []Message, tools []Tool
 	for i := 0; i < len(calls); i++ {
 		if a := calls[i]; a != nil && a.name != "" {
 			t.ToolCalls = append(t.ToolCalls, ToolCall{ID: a.id, Name: a.name, Arguments: a.args})
+		}
+	}
+	if t.Content == "" && reasoning != "" && len(t.ToolCalls) == 0 {
+		// Some reasoning models stream everything as reasoning_content.
+		t.Content = reasoning
+		if onDelta != nil {
+			onDelta(reasoning)
 		}
 	}
 	return t, nil

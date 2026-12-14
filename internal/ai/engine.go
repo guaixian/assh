@@ -268,9 +268,10 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 			opt.Emit("masked", map[string]any{"count": out.masked, "hits": out.hits, "text": out.sample})
 		}
 		stream := &deltaRestorer{e: e.redact}
+		roundText := ""
 		turn, err := p.Stream(ctx, out.msgs, e.tools(), func(d string) {
 			if s := stream.push(d); s != "" {
-				final += s
+				roundText += s
 				opt.Emit("delta", map[string]any{"text": s})
 			}
 		})
@@ -279,15 +280,24 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 			return ChatResult{SessionID: sid}, err
 		}
 		if tail := stream.flush(); tail != "" {
-			final += tail
+			roundText += tail
 			opt.Emit("delta", map[string]any{"text": tail})
 		}
 		tokensIn += turn.PromptTok
 		tokensOut += turn.OutputTok
-		if turn.Content != "" {
-			// The provider's text may contain placeholders; make sure the
-			// accumulated bubble and provider context agree.
-			final = e.redact.Restore(turn.Content)
+		// Accumulate prose across tool rounds. Never replace the streamed
+		// text with turn.Content: some gateways return only the last
+		// fragment there, which truncated replies to a few characters
+		// even though the full text had streamed (and been billed).
+		if roundText == "" && turn.Content != "" {
+			roundText = e.redact.Restore(turn.Content)
+			opt.Emit("delta", map[string]any{"text": roundText})
+		}
+		if roundText != "" {
+			if final != "" && !strings.HasSuffix(final, "\n") {
+				final += "\n"
+			}
+			final += roundText
 		}
 		if len(turn.ToolCalls) == 0 {
 			break
@@ -932,4 +942,52 @@ func (e *Engine) execute(ctx context.Context, h store.Host, command string, time
 		out += "\n[error] " + err.Error()
 	}
 	return out, step
+}
+
+// TestConnection sends a minimal "hello" turn through the configured
+// provider to verify protocol, endpoint, key and model actually work
+// together. It bypasses chat history, tools and redaction records.
+func (e *Engine) TestConnection(ctx context.Context, override *Provider) (map[string]any, error) {
+	p, err := e.provider()
+	if err != nil {
+		return nil, err
+	}
+	if override != nil {
+		if override.Protocol != "" {
+			p.Protocol = override.Protocol
+		}
+		if override.BaseURL != "" {
+			p.BaseURL = override.BaseURL
+		}
+		if override.Model != "" {
+			p.Model = override.Model
+		}
+		if override.APIKey != "" {
+			p.APIKey = override.APIKey
+		}
+	}
+	if p.Model == "" {
+		return nil, errors.New("尚未选择模型")
+	}
+	p.MaxTokens = 64
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	start := time.Now()
+	turn, err := p.Stream(ctx, []Message{
+		{Role: "system", Content: "You are a connectivity test. Reply with one short greeting."},
+		{Role: "user", Content: "hello"},
+	}, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	reply := strings.TrimSpace(turn.Content)
+	if reply == "" {
+		return nil, errors.New("模型没有返回文本（协议或模型不匹配？）")
+	}
+	return map[string]any{
+		"ok": true, "protocol": p.Protocol, "model": p.Model,
+		"reply":       util.Truncate(reply, 200),
+		"latencyMs":   time.Since(start).Milliseconds(),
+		"inputTokens": turn.PromptTok, "outputTokens": turn.OutputTok,
+	}, nil
 }

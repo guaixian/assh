@@ -1610,13 +1610,16 @@
     S.chat.masked = 0;
     S.chat.msgs.push({ role: 'user', content: text, id: Date.now() });
     renderChatMessages();
-    const send = $('#chatInput') ? null : null;
-    const btn = $('[data-act="chat-send"]'); if (btn) btn.disabled = true;
+    const btn = $('[data-act="chat-send"]');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
     try {
       const res = await api('/chat', { method: 'POST', body: { sessionId: S.chat.id, message: text, hostIds: S.chat.selectedHosts || [] } });
       const steps = S.chat.streaming?.steps || [];
+      const streamed = S.chat.streaming?.text || '';
       if (res.sessionId) S.chat.id = res.sessionId;
-      S.chat.msgs.push({ role: 'assistant', content: res.message || '', metaJson: JSON.stringify({ steps }), id: Date.now() + 1 });
+      // Never let a short final payload clobber the full streamed reply.
+      const content = (res.message || '').length >= streamed.length ? (res.message || '') : streamed;
+      S.chat.msgs.push({ role: 'assistant', content, metaJson: JSON.stringify({ steps }), id: Date.now() + 1 });
       S.chat.streaming = null;
       S.chat.sending = false;
       S.chat.masked = res.masked || S.chat.masked;
@@ -1627,10 +1630,16 @@
       refreshSoon();
     } catch (e) {
       S.chat.sending = false;
+      const partial = S.chat.streaming?.text || '';
       S.chat.streaming = null;
-      S.chat.msgs.push({ role: 'assistant', content: '✗ ' + e.message, id: Date.now() + 1 });
+      S.chat.msgs.push({ role: 'assistant', content: partial || ('✗ ' + e.message), id: Date.now() + 1 });
       renderChatMessages();
       toast('AI 请求失败', e.message, 'err');
+    } finally {
+      S.chat.sending = false;
+      const b = $('[data-act="chat-send"]');
+      if (b) { b.disabled = false; b.textContent = '发送'; }
+      $('#chatInput')?.focus();
     }
   }
 
@@ -3179,7 +3188,7 @@
           <div class="field"><label>最大输出 tokens</label><input class="input" name="maxTokens" type="number" min="256" max="32768" step="128" value="${ai.maxTokens ?? 4096}"></div>
         </div>
         <div class="field"><label>附加系统提示词</label><textarea class="textarea" name="systemPrompt" rows="3" placeholder="例如：所有生产环境变更前先检查备份。">${esc(ai.systemPrompt || '')}</textarea></div>
-        <div class="row"><span class="note">保存后，对话与 MCP 共用这套模型。</span><span class="spacer"></span><button type="submit" class="text primary">保存模型设置</button></div>
+        <div class="row"><span class="note">${S.aiTest ? esc(S.aiTest) : '保存后会自动发送 hello 测试协议是否互通。'}</span><span class="spacer"></span><button type="button" class="text action" data-act="ai-test">测试连接</button><button type="submit" class="text primary">保存模型设置</button></div>
       </div>
     </form>
     <div class="list">
@@ -3489,7 +3498,21 @@
       toast('已保存 AI 设置', body.model || '', 'ok');
       await refreshState(true);
       render();
+      testAIConnection(body);
     } catch (e) { toast('保存失败', e.message, 'err'); }
+  }
+  async function testAIConnection(body) {
+    S.aiTest = '正在发送 hello 测试…';
+    if (S.page === 'settings') render();
+    try {
+      const res = await api('/ai/test', { method: 'POST', body: body || {} });
+      S.aiTest = `✓ 互通：${res.protocol} · ${res.model} · ${res.latencyMs}ms · 回复「${res.reply}」`;
+      toast('AI 测试通过', `${res.model} 回复：${res.reply}`, 'ok');
+    } catch (e) {
+      S.aiTest = '✗ 测试失败：' + e.message;
+      toast('AI 测试失败', e.message, 'err');
+    }
+    if (S.page === 'settings') render();
   }
 
   async function saveSecurity(form) {
@@ -3837,6 +3860,7 @@
     'probe-one': (el) => probeOne(el.dataset.id),
     'plugins-reload': async () => { await loadPlugins(); render(); },
     'update-check': () => checkUpdate(true),
+    'ai-test': () => testAIConnection(),
     'update-apply': () => applyUpdate(),
     'market-load': () => loadMarket(),
     'market-search': () => { S.marketQuery = $('#marketFind')?.value || ''; loadMarket(); },
