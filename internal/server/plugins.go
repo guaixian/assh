@@ -96,7 +96,7 @@ func (s *Server) callPlugin(w http.ResponseWriter, r *http.Request) {
 		ok, err := s.Gate.wait(ctx, ap.ID, 4*time.Minute)
 		if err != nil || !ok {
 			if err != nil {
-				_ = s.DB.DecideApproval(ap.ID, "denied", "")
+				_, _ = s.DB.DecideApproval(ap.ID, "denied", "")
 			}
 			writeErr(w, 403, "插件工具未获批准")
 			return
