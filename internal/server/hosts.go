@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/guaixian/assh/internal/policy"
+	"github.com/guaixian/assh/internal/sshmgr"
 	"github.com/guaixian/assh/internal/store"
 	"github.com/guaixian/assh/internal/util"
 )
@@ -326,6 +327,16 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if !sshmgr.ValidServiceName(in.Service) {
+		writeErr(w, 400, "服务名不合法")
+		return
+	}
+	switch in.Action {
+	case "status", "start", "stop", "restart", "reload", "enable", "disable":
+	default:
+		writeErr(w, 400, "操作不合法")
+		return
+	}
 	cmd := "systemctl " + in.Action + " " + in.Service
 	verdict, err := s.guardCommand(h, cmd)
 	if err != nil {
@@ -335,7 +346,7 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 	if in.Action == "status" {
 		verdict = policy.Verdict{Level: policy.Safe, Reason: "只读服务状态查询"}
 	}
-	if !in.Approved && policy.NeedsApproval(verdict.Level) {
+	if policy.NeedsApproval(verdict.Level) {
 		if s.autoApprove() {
 			s.audit(r, "human", "approval.auto", h.ID, cmd, string(verdict.Level))
 		} else {
@@ -389,14 +400,20 @@ func parseSSHConfig(data string) []sshBlock {
 		val := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
 		if key == "host" {
 			names := strings.Fields(val)
+			added := false
 			for _, n := range names {
 				if strings.Contains(n, "*") || strings.Contains(n, "?") {
 					continue
 				}
 				b := sshBlock{Alias: n, Values: map[string]string{}}
 				blocks = append(blocks, b)
+				added = true
 			}
-			cur = &blocks[len(blocks)-1]
+			if added {
+				cur = &blocks[len(blocks)-1]
+			} else {
+				cur = nil // e.g. a "Host *" defaults block: do not pollute the previous host
+			}
 			continue
 		}
 		if cur != nil {

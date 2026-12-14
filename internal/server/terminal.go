@@ -25,6 +25,10 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	if s.readOnlyAll() || h.ReadOnly {
+		writeErr(w, 403, "只读模式下不能打开终端")
+		return
+	}
 	var in struct {
 		Cols int `json:"cols"`
 		Rows int `json:"rows"`
@@ -71,9 +75,9 @@ func (s *Server) terminalWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "终端会话不存在或已过期")
 		return
 	}
+	// Only the assh origin itself may open the shell socket.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // same-origin shell; auth already enforced
-		OriginPatterns:     []string{"*"},
+		OriginPatterns: []string{r.Host},
 	})
 	if err != nil {
 		return

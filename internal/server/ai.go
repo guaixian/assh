@@ -22,6 +22,14 @@ func (s *Server) aiModels(w http.ResponseWriter, r *http.Request) {
 	}
 	key := strings.TrimSpace(in.APIKey)
 	if key == "" {
+		// The saved key may only go to the saved base URL. Sending it to a
+		// caller-chosen URL would hand the credential to whoever asks.
+		saved := strings.TrimRight(strings.TrimSpace(s.AI.Settings().BaseURL), "/")
+		asked := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+		if asked != "" && asked != saved {
+			writeErr(w, 400, "更换 Base URL 时请同时填写 API Key")
+			return
+		}
 		key = s.AI.SavedKey()
 	}
 	models, err := ai.FetchModels(in.Protocol, in.BaseURL, key)

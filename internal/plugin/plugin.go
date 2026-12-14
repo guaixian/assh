@@ -93,6 +93,9 @@ func (m *Manager) Discover() []*Manifest {
 			mf.Name = mf.ID
 		}
 		mf.Dir = dir
+		if seen[mf.ID] {
+			continue // duplicate plugin id: first one wins, deterministically
+		}
 		seen[mf.ID] = true
 		out = append(out, &mf)
 	}
@@ -102,7 +105,6 @@ func (m *Manager) Discover() []*Manifest {
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
-	_ = seen
 	m.cache = map[string]*Manifest{}
 	for _, mf := range out {
 		m.cache[mf.ID] = mf
@@ -111,7 +113,10 @@ func (m *Manager) Discover() []*Manifest {
 }
 
 func (m *Manager) Get(id string) (*Manifest, bool) {
-	if mf, ok := m.cache[id]; ok {
+	m.mu.Lock()
+	mf, ok := m.cache[id]
+	m.mu.Unlock()
+	if ok {
 		return mf, true
 	}
 	for _, mf := range m.Discover() {
@@ -153,6 +158,10 @@ func (m *Manager) Call(ctx context.Context, mf *Manifest, tool string, args map[
 	if len(mf.Command) == 0 {
 		return CallResult{}, errors.New("plugin has no command")
 	}
+	// The whole call is bounded: a plugin that never answers is killed,
+	// not waited on forever.
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, mf.Command[0], mf.Command[1:]...)
 	cmd.Dir = mf.Dir
 	cmd.Env = append(os.Environ(), env...)
@@ -175,6 +184,19 @@ func (m *Manager) Call(ctx context.Context, mf *Manifest, tool string, args map[
 	}()
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	lines := make(chan []byte, 16)
+	go func() {
+		defer close(lines)
+		for sc.Scan() {
+			b := make([]byte, len(sc.Bytes()))
+			copy(b, sc.Bytes())
+			select {
+			case lines <- b:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 
 	write := func(v any) error {
 		b, err := json.Marshal(v)
@@ -186,16 +208,23 @@ func (m *Manager) Call(ctx context.Context, mf *Manifest, tool string, args map[
 		return err
 	}
 	read := func(wantID int) (rpcResp, error) {
-		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			if !sc.Scan() {
-				if err := sc.Err(); err != nil {
-					return rpcResp{}, err
+		deadline := time.NewTimer(30 * time.Second)
+		defer deadline.Stop()
+		for {
+			var line []byte
+			select {
+			case b, ok := <-lines:
+				if !ok {
+					return rpcResp{}, errors.New("plugin exited before responding")
 				}
-				return rpcResp{}, errors.New("plugin exited before responding")
+				line = b
+			case <-deadline.C:
+				return rpcResp{}, errors.New("plugin timed out")
+			case <-ctx.Done():
+				return rpcResp{}, errors.New("plugin timed out")
 			}
 			var r rpcResp
-			if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			if err := json.Unmarshal(line, &r); err != nil {
 				continue // tolerate plugin logging to stdout
 			}
 			if r.ID != wantID {
@@ -206,7 +235,6 @@ func (m *Manager) Call(ctx context.Context, mf *Manifest, tool string, args map[
 			}
 			return r, nil
 		}
-		return rpcResp{}, errors.New("plugin timed out")
 	}
 
 	if err := write(rpcReq{JSONRPC: "2.0", ID: 1, Method: "initialize", Params: map[string]any{
@@ -237,6 +265,9 @@ func (m *Manager) Call(ctx context.Context, mf *Manifest, tool string, args map[
 	}
 	if out.Content == "" {
 		out.Content = out.Text
+	}
+	if len(out.Content) > 20000 {
+		out.Content = out.Content[:20000] + "\n[truncated]"
 	}
 	_ = write(rpcReq{JSONRPC: "2.0", ID: 3, Method: "shutdown"})
 	return CallResult{Content: out.Content, Data: out.Data}, nil

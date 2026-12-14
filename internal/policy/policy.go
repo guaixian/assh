@@ -147,6 +147,9 @@ func safeSegment(f []string) bool {
 		for len(f) > 0 && strings.HasPrefix(f[0], "-") {
 			f = f[1:]
 		}
+		if len(f) > 0 {
+			f = f[1:] // the duration argument, e.g. timeout 5 rm …
+		}
 		if len(f) == 0 {
 			return false
 		}
@@ -160,7 +163,8 @@ func safeSegment(f []string) bool {
 	}
 	if name == "journalctl" {
 		for _, a := range f[1:] {
-			if a == "-f" || a == "--follow" {
+			if a == "-f" || a == "--follow" || strings.HasPrefix(a, "--vacuum") ||
+				a == "--rotate" || a == "--flush" || a == "--sync" || a == "--relinquish-var" {
 				return false
 			}
 		}
@@ -168,7 +172,7 @@ func safeSegment(f []string) bool {
 	}
 	if name == "find" {
 		for _, a := range f[1:] {
-			if a == "-exec" || a == "-execdir" || a == "-delete" || a == "-ok" || a == "-fprint" {
+			if a == "-exec" || a == "-execdir" || a == "-delete" || a == "-ok" || a == "-fprint" || a == "-fprintf" || a == "-fprint0" || a == "-fls" {
 				return false
 			}
 		}
@@ -207,11 +211,67 @@ func safeSegment(f []string) bool {
 	if name == "echo" || name == "printf" {
 		return true
 	}
+	// Several "read-only" tools mutate state when given the right
+	// arguments; the bare name on the allowlist is not enough.
+	switch name {
+	case "ip":
+		// ip addr/link/route show|list are reads; set/add/del/flush are not.
+		for _, a := range f[1:] {
+			switch a {
+			case "set", "add", "del", "delete", "flush", "change", "replace":
+				return false
+			}
+		}
+		return true
+	case "hostname":
+		// Bare hostname (or -f/-i/-s/-d/-y/-A) reads; a positional sets it.
+		for _, a := range f[1:] {
+			if !strings.HasPrefix(a, "-") {
+				return false
+			}
+		}
+		return true
+	case "timedatectl", "hostnamectl", "localectl", "loginctl":
+		if len(f) < 2 {
+			return true
+		}
+		switch f[1] {
+		case "status", "show", "list-sessions", "list-users", "list-seats", "session-status", "user-status", "seat-status":
+			return true
+		}
+		return false
+	case "sort":
+		for _, a := range f[1:] {
+			if a == "-o" || strings.HasPrefix(a, "--output") || strings.HasPrefix(a, "-o") && len(a) > 2 {
+				return false
+			}
+		}
+		return true
+	case "mount":
+		// Bare mount lists; with arguments it mounts.
+		return len(f) == 1 || (len(f) == 2 && (f[1] == "-l" || f[1] == "--show-labels"))
+	case "date":
+		for _, a := range f[1:] {
+			if a == "-s" || strings.HasPrefix(a, "--set") {
+				return false
+			}
+		}
+		return true
+	case "ping", "ping6":
+		for _, a := range f[1:] {
+			if a == "-f" {
+				return false
+			}
+		}
+		return true
+	}
 	return safeCommands[name]
 }
 
 func splitSegments(s string) []string {
-	repl := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n")
+	// Every shell command separator must split, including a single & and
+	// newlines: "ls & rm -rf ./data" is two commands, not one safe ls.
+	repl := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n", "&", "\n", "\r", "\n")
 	return strings.Split(repl.Replace(s), "\n")
 }
 
@@ -227,8 +287,10 @@ func lowerReplaceComments(s string) string {
 	return b.String()
 }
 
-// NeedsApproval says whether the level must wait for a human.
-func NeedsApproval(l Level) bool { return l == Destructive }
+// NeedsApproval says whether the level must wait for a human. Caution
+// (installs, redirects, restarts, anything not on the read-only allowlist)
+// waits too, on every entry point — that is what README/SECURITY promise.
+func NeedsApproval(l Level) bool { return l == Destructive || l == Caution }
 
 // AllowedOnReadOnly says whether a read-only host may run this command.
 func AllowedOnReadOnly(l Level) bool { return l == Safe }

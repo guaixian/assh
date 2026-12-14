@@ -152,6 +152,16 @@ func (s *Store) HostByName(name string) (Host, error) {
 }
 
 func (s *Store) SaveHost(h *Host) error {
+	// Host names are lookup keys (CLI, AI tools, jump references). A second
+	// host with the same name — or a name colliding with another host's
+	// address — makes name resolution ambiguous and can send a command to
+	// the wrong machine, so refuse it here for every entry point.
+	var clash int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM hosts WHERE id<>? AND (lower(name)=lower(?) OR lower(addr)=lower(?) OR lower(name)=lower(?))`,
+		h.ID, h.Name, h.Name, h.Addr).Scan(&clash)
+	if err == nil && clash > 0 {
+		return fmt.Errorf("已存在同名或同地址的主机 %q，请换一个名称", h.Name)
+	}
 	tags, _ := json.Marshal(h.Tags)
 	if h.Port == 0 {
 		h.Port = 22
@@ -164,7 +174,7 @@ func (s *Store) SaveHost(h *Host) error {
 		h.CreatedAt = nowt
 	}
 	h.UpdatedAt = nowt
-	_, err := s.db.Exec(`INSERT INTO hosts (`+hostCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.Exec(`INSERT INTO hosts (`+hostCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
  name=excluded.name, addr=excluded.addr, port=excluded.port, username=excluded.username,
  auth_type=excluded.auth_type, password_enc=excluded.password_enc, key_path=excluded.key_path,
@@ -407,8 +417,20 @@ func (s *Store) Approvals(status string, limit int) ([]Approval, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) DecideApproval(id, status, runID string) error {
-	_, err := s.db.Exec(`UPDATE approvals SET status=?, run_id=?, decided_at=? WHERE id=?`, status, runID, ts(now()), id)
+// DecideApproval transitions a pending approval exactly once. It reports
+// whether this caller won the transition; concurrent approve/deny races
+// lose cleanly instead of overwriting each other.
+func (s *Store) DecideApproval(id, status, runID string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE approvals SET status=?, run_id=?, decided_at=? WHERE id=? AND status='pending'`, status, runID, ts(now()), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *Store) SetApprovalRunID(id, runID string) error {
+	_, err := s.db.Exec(`UPDATE approvals SET run_id=? WHERE id=?`, runID, id)
 	return err
 }
 
@@ -487,6 +509,11 @@ func (s *Store) AddChatMessage(m *ChatMessage) error {
 func (s *Store) SaveRedaction(placeholder, encValue, kind string) error {
 	_, err := s.db.Exec(`INSERT INTO redactions(placeholder,enc_value,kind,created_at) VALUES(?,?,?,?)
 ON CONFLICT(placeholder) DO NOTHING`, placeholder, encValue, kind, ts(now()))
+	return err
+}
+
+func (s *Store) DeleteRedaction(placeholder string) error {
+	_, err := s.db.Exec(`DELETE FROM redactions WHERE placeholder=?`, placeholder)
 	return err
 }
 

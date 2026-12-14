@@ -85,6 +85,7 @@ type Engine struct {
 	// placeholder -> real value, and value -> placeholder
 	known   map[string]string
 	reverse map[string]string
+	loaded  bool // persisted mappings have been merged in
 }
 
 var placeholderRE = regexp.MustCompile(`\{\{([A-Z][A-Z0-9_]{0,31}_[A-Z2-7]{4,})\}\}`)
@@ -157,6 +158,9 @@ func (e *Engine) Forget(value string) {
 	if ph, ok := e.reverse[value]; ok {
 		delete(e.reverse, value)
 		delete(e.known, ph)
+		if e.db != nil {
+			_ = e.db.DeleteRedaction(strings.Trim(ph, "{}"))
+		}
 	}
 }
 
@@ -181,9 +185,12 @@ var knownPatterns = []struct {
 	{"SHOPIFY_TOKEN", regexp.MustCompile(`\bshp(at|ca|pa|ss)_[A-Fa-f0-9]{32}\b`)},
 	{"TELEGRAM_TOKEN", regexp.MustCompile(`\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b`)},
 	{"BEARER", regexp.MustCompile(`(?i)\b(?:bearer|authorization)\s*[:=]?\s*([A-Za-z0-9._~+/-]{16,}=*)`)},
-	// Assignment rules: password=…, api_key: "…", secret => '…'
-	{"PASSWORD", regexp.MustCompile(`(?i)\b(?:password|passwd|pwd)\s*[:=]\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})'|([^\s,;'"\n]{4,}))`)},
-	{"API_KEY", regexp.MustCompile(`(?i)\b(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token)\s*[:=]\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})'|([^\s,;'"\n]{6,}))`)},
+	{"BASIC_AUTH", regexp.MustCompile(`(?i)\bauthorization\s*[:=]\s*basic\s+([A-Za-z0-9+/=]{8,})`)},
+	{"BASIC_AUTH", regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{12,}={0,2})\b`)},
+	// Assignment rules. Keys may be quoted (JSON: "password": "…") and may
+	// carry a prefix (DB_PASSWORD=…, AWS_SECRET_ACCESS_KEY=…).
+	{"PASSWORD", regexp.MustCompile(`(?i)["']?[A-Za-z0-9_-]*?(?:password|passwd|pwd)["']?\s*[:=]\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})'|([^\s,;'"\n]{4,}))`)},
+	{"API_KEY", regexp.MustCompile(`(?i)["']?[A-Za-z0-9_-]*?(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|secret|client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key)["']?\s*[:=]\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})'|([^\s,;'"\n]{6,}))`)},
 	{"CONNECTION_URL", regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s:/@]+:([^\s@/]{3,})@[^\s]+`)},
 	{"PRIVATE_IP", nil}, // compiled below when Hostnames is on
 }
@@ -237,9 +244,10 @@ func (e *Engine) PreviewOnly(text string) Result {
 // refreshLocked loads persisted mappings lazily so restoration works after a
 // restart even if no new request carried the value.
 func (e *Engine) refreshLocked() {
-	if len(e.known) > 0 {
+	if e.loaded {
 		return
 	}
+	e.loaded = true
 	if e.db == nil {
 		return
 	}

@@ -20,7 +20,7 @@ import (
 	"github.com/guaixian/assh/internal/vault"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 type App struct {
 	Paths   config.Paths
@@ -117,9 +117,24 @@ func Token(p config.Paths) (string, error) {
 	return t, nil
 }
 
-// RotateToken replaces the local access token; existing browser sessions and
-// CLI configs stop working until they are updated.
+// RotateToken replaces the local access token atomically. A running server
+// re-reads the token file on every auth check, so the old token stops
+// working immediately and the new one works without a restart.
 func RotateToken(p config.Paths) (string, error) {
-	_ = os.Remove(p.Token)
-	return Token(p)
+	if err := p.Ensure(); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	t := hex.EncodeToString(buf)
+	tmp := p.Token + ".tmp"
+	if err := os.WriteFile(tmp, []byte(t+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, p.Token); err != nil {
+		return "", err
+	}
+	return t, nil
 }

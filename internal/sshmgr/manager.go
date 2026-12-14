@@ -187,6 +187,14 @@ func (m *Manager) hostKeyCallback(h store.Host) ssh.HostKeyCallback {
 }
 
 func (m *Manager) dial(ctx context.Context, h store.Host, fresh bool) (*ssh.Client, error) {
+	return m.dialSeen(ctx, h, fresh, map[string]bool{})
+}
+
+func (m *Manager) dialSeen(ctx context.Context, h store.Host, fresh bool, seen map[string]bool) (*ssh.Client, error) {
+	if seen[h.ID] {
+		return nil, fmt.Errorf("jump host loop detected at %s", h.Name)
+	}
+	seen[h.ID] = true
 	key := m.poolKey(h)
 	if !fresh {
 		m.mu.Lock()
@@ -204,12 +212,15 @@ func (m *Manager) dial(ctx context.Context, h store.Host, fresh bool) (*ssh.Clie
 	addr := net.JoinHostPort(h.Addr, strconv.Itoa(h.Port))
 	var client *ssh.Client
 	if strings.TrimSpace(h.Jump) != "" {
-		jump, err := m.resolveJump(ctx, h)
+		jump, err := m.resolveJump(ctx, h, seen)
 		if err != nil {
 			return nil, fmt.Errorf("jump host: %w", err)
 		}
 		conn, err := jump.Dial("tcp", addr)
+		m.release(jump)
 		if err != nil {
+			// A dead jump connection must not stay pooled forever.
+			m.evict(jump)
 			return nil, fmt.Errorf("dial via jump: %w", err)
 		}
 		cc, chans, reqs, err := handshake(conn, addr, cfg, ctx)
@@ -232,6 +243,9 @@ func (m *Manager) dial(ctx context.Context, h store.Host, fresh bool) (*ssh.Clie
 		client = ssh.NewClient(cc, chans, reqs)
 	}
 	m.mu.Lock()
+	if old, ok := m.pool[key]; ok && old.client != client {
+		_ = old.client.Close() // concurrent dial won the race; don't leak it
+	}
 	m.pool[key] = &pooled{client: client, lastUsed: time.Now(), inUse: 1, key: key}
 	m.mu.Unlock()
 	return client, nil
@@ -277,7 +291,19 @@ func (m *Manager) release(client *ssh.Client) {
 	}
 }
 
-func (m *Manager) resolveJump(ctx context.Context, h store.Host) (*ssh.Client, error) {
+func (m *Manager) evict(client *ssh.Client) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, p := range m.pool {
+		if p.client == client {
+			delete(m.pool, k)
+			_ = client.Close()
+			return
+		}
+	}
+}
+
+func (m *Manager) resolveJump(ctx context.Context, h store.Host, seen map[string]bool) (*ssh.Client, error) {
 	spec := strings.TrimSpace(h.Jump)
 	user := ""
 	if i := strings.LastIndex(spec, "@"); i >= 0 {
@@ -301,7 +327,7 @@ func (m *Manager) resolveJump(ctx context.Context, h store.Host) (*ssh.Client, e
 	if port > 0 {
 		jh.Port = port
 	}
-	return m.dial(ctx, jh, false)
+	return m.dialSeen(ctx, jh, false, seen)
 }
 
 // Test opens a fresh connection, validates the fingerprint and measures
@@ -327,15 +353,17 @@ func (m *Manager) Test(ctx context.Context, h store.Host) (time.Duration, string
 		return nil
 	}
 	if strings.TrimSpace(h.Jump) != "" {
-		jump, err := m.resolveJump(ctx, h)
+		jump, err := m.resolveJump(ctx, h, map[string]bool{h.ID: true})
 		if err != nil {
 			return 0, "", err
 		}
 		conn, err := jump.Dial("tcp", addr)
+		m.release(jump)
 		if err != nil {
+			m.evict(jump)
 			return 0, "", err
 		}
-		cc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+		cc, chans, reqs, err := handshake(conn, addr, cfg, ctx)
 		if err != nil {
 			conn.Close()
 			return 0, "", err
@@ -347,7 +375,7 @@ func (m *Manager) Test(ctx context.Context, h store.Host) (time.Duration, string
 		if err != nil {
 			return 0, "", err
 		}
-		cc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+		cc, chans, reqs, err := handshake(conn, addr, cfg, ctx)
 		if err != nil {
 			conn.Close()
 			return 0, "", err
@@ -373,7 +401,9 @@ type ExecResult struct {
 type Stream func(stream string, chunk string)
 
 func (m *Manager) Exec(ctx context.Context, h store.Host, command string, timeout time.Duration, stream Stream) (ExecResult, error) {
-	res := ExecResult{}
+	// ExitCode starts at -1 ("never ran"), not 0: a dial/session failure
+	// must never look like a successful exit to callers.
+	res := ExecResult{ExitCode: -1}
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
@@ -898,6 +928,10 @@ type Service struct {
 	Description string `json:"description"`
 }
 
+// ValidServiceName reports whether name is a plain systemd unit name with
+// no shell metacharacters.
+func ValidServiceName(name string) bool { return serviceNameRE.MatchString(name) }
+
 var serviceNameRE = regexp.MustCompile(`^[A-Za-z0-9@_.:+-]+$`)
 
 func (m *Manager) Services(ctx context.Context, h store.Host) ([]Service, error) {
@@ -922,12 +956,12 @@ func (m *Manager) Services(ctx context.Context, h store.Host) ([]Service, error)
 
 func (m *Manager) ServiceAction(ctx context.Context, h store.Host, name, action string) (ExecResult, error) {
 	if !serviceNameRE.MatchString(name) {
-		return ExecResult{}, errors.New("invalid service name")
+		return ExecResult{ExitCode: -1}, errors.New("invalid service name")
 	}
 	switch action {
 	case "start", "stop", "restart", "reload", "enable", "disable", "status":
 	default:
-		return ExecResult{}, errors.New("invalid service action")
+		return ExecResult{ExitCode: -1}, errors.New("invalid service action")
 	}
 	return m.Exec(ctx, h, "systemctl "+action+" "+name, 40*time.Second, nil)
 }

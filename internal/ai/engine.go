@@ -147,6 +147,10 @@ type ChatOptions struct {
 	Actor       string // human | cli | mcp
 	Via         string // web | cli | mcp: the client that started the chat
 	AutoApprove bool   // --yes: approve everything
+	// ForceApprove is set when tool arguments contained a redaction
+	// placeholder: restoring a real secret into a command or plugin call
+	// always needs a human, whatever the command's risk level.
+	ForceApprove bool
 }
 
 type ChatRequest struct {
@@ -253,8 +257,13 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 		msgs = append(msgs, assistant)
 		for _, tc := range turn.ToolCalls {
 			args := e.redact.Restore(tc.Arguments)
-			opt.Emit("tool_start", map[string]any{"name": tc.Name, "arguments": args})
-			res, step := e.runTool(ctx, tc.Name, args, opt)
+			toolOpt := opt
+			if e.redact.HasPlaceholder(tc.Arguments) {
+				toolOpt.ForceApprove = true
+			}
+			// Emit the placeholder form, never the restored secret.
+			opt.Emit("tool_start", map[string]any{"name": tc.Name, "arguments": tc.Arguments})
+			res, step := e.runTool(ctx, tc.Name, args, toolOpt)
 			steps = append(steps, step)
 			opt.Emit("tool_result", step)
 			// Mask tool output before it reaches the model.
@@ -275,7 +284,7 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest, opt ChatOptions) (Ch
 	}
 	e.redactStreamCheck(final)
 	meta, _ := json.Marshal(map[string]any{"steps": steps})
-	assistantMsg := &store.ChatMessage{SessionID: sid, Role: "assistant", Content: final, MetaJSON: string(meta)}
+	assistantMsg := &store.ChatMessage{SessionID: sid, Role: "assistant", Content: e.redact.RedactForced(final).Text, MetaJSON: string(meta)}
 	_ = e.db.AddChatMessage(assistantMsg)
 	if tokensIn+tokensOut > 0 {
 		_, _ = e.db.Exec(`INSERT INTO settings(key,value) VALUES('ai.tokens',?)
@@ -518,7 +527,8 @@ func pluginRisk(mf *plugin.Manifest, toolName string) string {
 			return strings.ToLower(strings.TrimSpace(t.Risk))
 		}
 	}
-	return "safe"
+	// Undeclared tools are not safe by default.
+	return "destructive"
 }
 
 // CallTool runs one tool with the same redaction, policy and approval rules as
@@ -620,7 +630,7 @@ func (e *Engine) runTool(ctx context.Context, name, argsJSON string, opt ChatOpt
 			return err.Error(), map[string]any{"name": name, "status": "error"}
 		}
 		max := int64(num("max_bytes"))
-		if max <= 0 {
+		if max <= 0 || max > 4<<20 {
 			max = 256 << 10
 		}
 		b, err := e.mgr.ReadFile(ctx, h, str("path"), max)
@@ -652,6 +662,14 @@ func (e *Engine) runTool(ctx context.Context, name, argsJSON string, opt ChatOpt
 			return err.Error(), map[string]any{"name": name, "status": "error"}
 		}
 		svc, action := str("service"), str("action")
+		if !sshmgr.ValidServiceName(svc) {
+			return "invalid service name", map[string]any{"name": name, "host": h.Name, "status": "error"}
+		}
+		switch action {
+		case "status", "start", "stop", "restart", "reload", "enable", "disable":
+		default:
+			return "invalid service action", map[string]any{"name": name, "host": h.Name, "status": "error"}
+		}
 		if action == "status" {
 			return e.execute(ctx, h, "systemctl status "+svc+" --no-pager", 30*time.Second, opt, "ai")
 		}
@@ -700,16 +718,25 @@ func (e *Engine) callPluginTool(ctx context.Context, id, toolName string, args m
 	if !e.db.PluginEnabled(mf.ID, true) {
 		return "插件已停用", map[string]any{"name": pluginToolName(id, toolName), "status": "denied"}
 	}
+	declared := false
+	for _, t := range mf.Tools {
+		if t.Name == toolName {
+			declared = true
+		}
+	}
+	if !declared {
+		return "插件未声明工具 " + toolName, map[string]any{"name": pluginToolName(id, toolName), "status": "denied"}
+	}
 	risk := pluginRisk(mf, toolName)
-	step := map[string]any{"name": "plugin:" + mf.Name + "/" + toolName, "plugin": mf.ID, "tool": toolName, "arguments": argsJSON, "risk": risk, "status": "running"}
+	step := map[string]any{"name": "plugin:" + mf.Name + "/" + toolName, "plugin": mf.ID, "tool": toolName, "arguments": e.redact.RedactForced(argsJSON).Text, "risk": risk, "status": "running"}
 	if risk != "safe" && e.db.Setting("security.readonly_all") == "true" {
 		step["status"] = "denied"
 		return "denied: global read-only mode blocks non-safe plugin tools", step
 	}
-	if risk != "safe" && !opt.AutoApprove {
+	if (risk != "safe" || opt.ForceApprove) && !opt.AutoApprove {
 		ap := &store.Approval{
 			ID: util.ID("ap"), HostName: "插件 " + mf.Name,
-			Command: "plugin " + mf.ID + "." + toolName + " " + argsJSON,
+			Command: "plugin " + mf.ID + "." + toolName + " " + e.redact.RedactForced(argsJSON).Text,
 			Risk:    risk, Reason: "插件工具声明为 " + risk + "，需要人工确认", Actor: opt.Actor, Status: "pending",
 		}
 		_ = e.db.SaveApproval(ap)
@@ -722,13 +749,13 @@ func (e *Engine) callPluginTool(ctx context.Context, id, toolName string, args m
 		}
 		ok, err := opt.Approve(ctx, ap)
 		if err != nil || !ok {
-			_ = e.db.DecideApproval(ap.ID, "denied", "")
+			_, _ = e.db.DecideApproval(ap.ID, "denied", "")
 			opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "denied"})
 			step["status"] = "denied"
 			step["approvalId"] = ap.ID
 			return "the user denied this plugin tool call.", step
 		}
-		_ = e.db.DecideApproval(ap.ID, "approved", "")
+		_, _ = e.db.DecideApproval(ap.ID, "approved", "")
 		opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "approved"})
 	}
 	res, err := e.plugins.Call(ctx, mf, toolName, args, []string{"ASSH_PLUGIN_ID=" + mf.ID, "ASSH_PLUGIN_TOOL=" + toolName})
@@ -748,24 +775,32 @@ func (e *Engine) callPluginTool(ctx context.Context, id, toolName string, args m
 }
 
 func (e *Engine) execute(ctx context.Context, h store.Host, command string, timeout time.Duration, opt ChatOptions, via string) (string, map[string]any) {
-	step := map[string]any{"name": "run_command", "host": h.Name, "hostId": h.ID, "command": command, "status": "running"}
+	// Records (step, approval, run, audit) keep the redacted form; only the
+	// SSH session sees a restored secret.
+	record := e.redact.RedactForced(command).Text
+	step := map[string]any{"name": "run_command", "host": h.Name, "hostId": h.ID, "command": record, "status": "running"}
 	v := policy.Classify(command)
 	step["risk"] = string(v.Level)
+	if e.db.Setting("security.readonly_all") == "true" && !policy.AllowedOnReadOnly(v.Level) {
+		step["status"] = "denied"
+		step["reason"] = "全局只读模式"
+		return "denied: global read-only mode, only safe diagnostic commands are allowed", step
+	}
 	if h.ReadOnly && !policy.AllowedOnReadOnly(v.Level) {
 		step["status"] = "denied"
 		step["reason"] = "该主机是只读模式"
 		return "denied: this host is read-only, only safe diagnostic commands are allowed", step
 	}
-	if policy.NeedsApproval(v.Level) || (v.Level == policy.Caution && !opt.AutoApprove && !(opt.Actor == "human" && e.db.Setting("ai.auto_safe") == "true" && false)) {
+	if policy.NeedsApproval(v.Level) || opt.ForceApprove {
 		// Caution is intentionally gated too: installs, redirects and
 		// unlisted writers deserve a human's eyes. Safe diagnostics flow.
 		if !opt.AutoApprove {
 			ap := &store.Approval{
-				ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: command,
+				ID: util.ID("ap"), HostID: h.ID, HostName: h.Name, Command: record,
 				Risk: string(v.Level), Reason: v.Reason, Actor: opt.Actor, Status: "pending",
 			}
 			_ = e.db.SaveApproval(ap)
-			_ = e.db.Audit(&store.AuditEntry{Actor: opt.Actor, Action: "approval.requested", HostID: h.ID, Detail: command, Risk: string(v.Level)})
+			_ = e.db.Audit(&store.AuditEntry{Actor: opt.Actor, Action: "approval.requested", HostID: h.ID, Detail: record, Risk: string(v.Level)})
 			opt.Emit("approval", ap)
 			if opt.Approve == nil {
 				step["status"] = "awaiting_approval"
@@ -774,18 +809,18 @@ func (e *Engine) execute(ctx context.Context, h store.Host, command string, time
 			}
 			ok, err := opt.Approve(ctx, ap)
 			if err != nil || !ok {
-				_ = e.db.DecideApproval(ap.ID, "denied", "")
+				_, _ = e.db.DecideApproval(ap.ID, "denied", "")
 				opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "denied"})
 				step["status"] = "denied"
 				step["approvalId"] = ap.ID
 				return "the user denied this command; do not retry it without asking.", step
 			}
-			_ = e.db.DecideApproval(ap.ID, "approved", "")
+			_, _ = e.db.DecideApproval(ap.ID, "approved", "")
 			opt.Emit("approval_decided", map[string]any{"id": ap.ID, "status": "approved"})
 			ap.Status = "approved"
 		}
 	}
-	run := &store.Run{ID: util.ID("run"), HostID: h.ID, HostName: h.Name, Command: command,
+	run := &store.Run{ID: util.ID("run"), HostID: h.ID, HostName: h.Name, Command: record,
 		Via: via, Risk: string(v.Level), Actor: opt.Actor, Status: "running", StartedAt: time.Now().UTC()}
 	_ = e.db.SaveRun(run)
 	step["runId"] = run.ID
@@ -806,7 +841,7 @@ func (e *Engine) execute(ctx context.Context, h store.Host, command string, time
 	switch {
 	case res.TimedOut:
 		run.Status = "timeout"
-	case err != nil && res.ExitCode < 0:
+	case err != nil:
 		run.Status = "error"
 	case res.ExitCode != 0:
 		run.Status = "failed"
@@ -814,8 +849,12 @@ func (e *Engine) execute(ctx context.Context, h store.Host, command string, time
 		run.Status = "success"
 	}
 	_ = e.db.SaveRun(run)
-	_ = e.db.HostStatus(h.ID, "online", res.Duration.Milliseconds())
-	_ = e.db.Audit(&store.AuditEntry{Actor: opt.Actor, Action: "run", HostID: h.ID, Detail: command, Risk: string(v.Level)})
+	if err == nil {
+		_ = e.db.HostStatus(h.ID, "online", res.Duration.Milliseconds())
+	} else {
+		_ = e.db.HostStatus(h.ID, "offline", 0)
+	}
+	_ = e.db.Audit(&store.AuditEntry{Actor: opt.Actor, Action: "run", HostID: h.ID, Detail: record, Risk: string(v.Level)})
 	step["status"] = run.Status
 	step["exitCode"] = run.ExitCode
 	step["durationMs"] = run.DurationMS
