@@ -20,7 +20,7 @@ import (
 	"github.com/guaixian/assh/internal/vault"
 )
 
-const Version = "0.2.0"
+const Version = "1.2.0"
 
 type App struct {
 	Paths   config.Paths
