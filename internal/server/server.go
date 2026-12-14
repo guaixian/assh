@@ -4,12 +4,14 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,7 @@ type Server struct {
 	PendingWeb *pendingWeb
 
 	Token     string
+	TokenFile string
 	NoAuth    bool
 	Version   string
 	Started   time.Time
@@ -58,16 +61,19 @@ type Deps struct {
 	Plugins *plugin.Manager
 	WebFS   fs.FS
 	Token   string
-	NoAuth  bool
-	Version string
-	DataDir string
+	// TokenFile, when set, is re-read on every auth check so
+	// `assh token --rotate` takes effect on the running server.
+	TokenFile string
+	NoAuth    bool
+	Version   string
+	DataDir   string
 }
 
 func New(d Deps) *Server {
 	s := &Server{
 		DB: d.DB, V: d.V, Redact: d.Redact, Mgr: d.Mgr, AI: d.AI, Plugins: d.Plugins,
 		Hub: NewHub(), Gate: NewGate(), PendingWeb: newPendingWeb(),
-		Token: d.Token, NoAuth: d.NoAuth, Version: d.Version, Started: time.Now().UTC(),
+		Token: d.Token, TokenFile: d.TokenFile, NoAuth: d.NoAuth, Version: d.Version, Started: time.Now().UTC(),
 		DataDir: d.DataDir, WebFS: d.WebFS, Logf: log.Printf, terminals: map[string]*termSession{},
 	}
 	s.Web = http.FileServer(http.FS(d.WebFS))
@@ -87,7 +93,7 @@ func (s *Server) routes() http.Handler {
 		}
 		if v := r.URL.Query().Get("key"); v != "" {
 			if s.tokenOK(v) {
-				http.SetCookie(w, &http.Cookie{Name: "assh_session", Value: s.Token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+				http.SetCookie(w, &http.Cookie{Name: "assh_session", Value: s.currentToken(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 				q := r.URL.Query()
 				q.Del("key")
 				r.URL.RawQuery = q.Encode()
@@ -169,15 +175,52 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "需要访问密钥")
 			return
 		}
-		if r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE" {
-			w.Header().Set("Content-Type", "application/json")
+		// CSRF: a page on another localhost port is same-site, so
+		// SameSite=Strict does not stop it riding the session cookie.
+		// Mutating requests authenticated by cookie (ambient authority)
+		// must carry a same-origin Origin. Bearer requests are not
+		// ambient and are exempt (CLI/curl send no Origin).
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.bearerAuthed(r) {
+			if !sameOrigin(r) {
+				writeErr(w, http.StatusForbidden, "跨站请求已被拒绝")
+				return
+			}
 		}
 		next(w, r)
 	}
 }
 
+// sameOrigin checks Origin (falling back to Referer) against Host.
+func sameOrigin(r *http.Request) bool {
+	for _, h := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
+		if h == "" {
+			continue
+		}
+		u, err := url.Parse(h)
+		return err == nil && u.Host == r.Host
+	}
+	return false
+}
+
+func (s *Server) bearerAuthed(r *http.Request) bool {
+	h := r.Header.Get("Authorization")
+	return strings.HasPrefix(h, "Bearer ") && s.tokenOK(strings.TrimSpace(strings.TrimPrefix(h, "Bearer ")))
+}
+
+func (s *Server) currentToken() string {
+	if s.TokenFile != "" {
+		if b, err := os.ReadFile(s.TokenFile); err == nil {
+			if t := strings.TrimSpace(string(b)); len(t) >= 16 {
+				return t
+			}
+		}
+	}
+	return s.Token
+}
+
 func (s *Server) tokenOK(v string) bool {
-	return s.Token != "" && subtle.ConstantTimeCompare([]byte(v), []byte(s.Token)) == 1
+	tok := s.currentToken()
+	return tok != "" && subtle.ConstantTimeCompare([]byte(v), []byte(tok)) == 1
 }
 
 func (s *Server) authed(r *http.Request) bool {
@@ -219,6 +262,11 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 }
 
 func decode(r *http.Request, v any) error {
+	// Require JSON: a text/plain simple request is the CSRF vehicle, and
+	// it must never reach a handler.
+	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
+		return fmt.Errorf("Content-Type 必须是 application/json")
+	}
 	defer r.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(r.Body, 8<<20))
 	dec.UseNumber()
@@ -355,13 +403,32 @@ func (s *Server) exportData(w http.ResponseWriter, r *http.Request) {
 	}
 	runs, _, _ := s.DB.Runs(store.RunFilter{Limit: 500})
 	audit, _ := s.DB.AuditList(1000)
+	if hosts == nil {
+		hosts = []store.Host{}
+	}
+	if runs == nil {
+		runs = []store.Run{}
+	}
+	if audit == nil {
+		audit = []store.AuditEntry{}
+	}
+	// Command output can contain secrets a command printed; mask it the
+	// same way model-bound text is masked.
+	for i := range runs {
+		runs[i].Command = s.Redact.RedactForced(runs[i].Command).Text
+		runs[i].Stdout = s.Redact.RedactForced(runs[i].Stdout).Text
+		runs[i].Stderr = s.Redact.RedactForced(runs[i].Stderr).Text
+	}
+	for i := range audit {
+		audit[i].Detail = s.Redact.RedactForced(audit[i].Detail).Text
+	}
 	writeJSON(w, 200, map[string]any{
 		"exportedAt": time.Now().UTC(),
 		"version":    s.Version,
 		"hosts":      hosts,
 		"runs":       runs,
 		"audit":      audit,
-		"note":       "credentials are never exported",
+		"note":       "stored credentials are never exported; command text and output are masked before export",
 	})
 }
 
