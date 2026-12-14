@@ -28,6 +28,7 @@ import (
 	"github.com/guaixian/assh/internal/policy"
 	"github.com/guaixian/assh/internal/server"
 	"github.com/guaixian/assh/internal/store"
+	"github.com/guaixian/assh/internal/update"
 	"github.com/guaixian/assh/internal/util"
 	"github.com/guaixian/assh/web"
 )
@@ -58,6 +59,10 @@ func main() {
 		cmdChat(args[1:])
 	case "mcp":
 		cmdMCP(args[1:])
+	case "daemon":
+		cmdDaemon(args[1:])
+	case "update":
+		cmdUpdate(args[1:])
 	case "import-ssh":
 		cmdImportSSH(args[1:])
 	case "plugins":
@@ -92,7 +97,9 @@ func usage() {
   assh get HOST REMOTE LOCAL
   assh chat [--hosts a,b] [--session ID] [--yes] [MESSAGE]
   assh mcp [--yes]                  # stdio MCP server for AI agents
-  assh plugins
+  assh plugins [search|install|remove]
+  assh daemon [serve 参数]          # 守护进程：崩溃自愈、更新后自动重启
+  assh update [--check]             # 从 GitHub 拉取最新版并替换本程序
   assh import-ssh [PATH]
   assh version
 
@@ -897,4 +904,95 @@ func copyTo(dst *os.File, src interface{ Read([]byte) (int, error) }) (int64, er
 			return n, err
 		}
 	}
+}
+
+// --- daemon supervisor + self-update ---
+
+// cmdDaemon is the kernel manager: it runs `assh serve` as a child,
+// restarts it on crash with backoff, and immediately relaunches it
+// after an in-place update swaps the binary (child exit code 42).
+// Any arguments are passed through to serve.
+func cmdDaemon(args []string) {
+	exe, err := os.Executable()
+	if err != nil {
+		fatal(err)
+	}
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	backoff := time.Second
+	for {
+		cmd := exec.Command(exe, append([]string{"serve"}, args...)...)
+		cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
+		cmd.Env = append(os.Environ(), "ASSH_SUPERVISED=1")
+		if err := cmd.Start(); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("assh daemon: 内核已启动 pid=%d（更新后自动重启，Ctrl+C 停止）\n", cmd.Process.Pid)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		started := time.Now()
+		select {
+		case sig := <-sigCh:
+			fmt.Println("assh daemon: 收到", sig, "，停止内核")
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+			}
+			return
+		case err := <-done:
+			code := cmd.ProcessState.ExitCode()
+			if code == update.ExitRestart {
+				fmt.Println("assh daemon: 内核已更新，重启中…")
+				backoff = time.Second
+				continue
+			}
+			if code == 0 {
+				fmt.Println("assh daemon: 内核正常退出")
+				return
+			}
+			if time.Since(started) > time.Minute {
+				backoff = time.Second
+			}
+			fmt.Printf("assh daemon: 内核异常退出（%v），%s 后重启\n", err, backoff)
+			select {
+			case <-sigCh:
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+		}
+	}
+}
+
+func cmdUpdate(args []string) {
+	checkOnly := len(args) > 0 && (args[0] == "--check" || args[0] == "check")
+	ctx := context.Background()
+	chk := &update.Checker{}
+	st := chk.Check(ctx, app.Version)
+	if st.Error != "" {
+		fatal("检查更新失败: " + st.Error)
+	}
+	fmt.Printf("当前版本 %s，最新版本 %s\n", st.Current, st.Latest.Version)
+	if !st.Available {
+		fmt.Println("已经是最新版本。")
+		return
+	}
+	if checkOnly {
+		fmt.Println("有新版本，运行 assh update 升级。")
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Println("正在下载", st.Latest.AssetName, "…")
+	if err := chk.Apply(ctx, st.Latest, exe); err != nil {
+		fatal(err)
+	}
+	fmt.Printf("已升级到 %s（旧版备份为 %s.bak）。重启 assh 后生效。\n", st.Latest.Version, exe)
 }

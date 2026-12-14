@@ -1693,6 +1693,54 @@
   }
 
   // ---------------------------------------------------------------- plugins
+  // ------------------------------------------------------------ self-update
+  async function checkUpdate(manual) {
+    try {
+      const st = await api('/update/check');
+      S.update = st;
+      const dot = $('#updateDot');
+      if (dot) dot.hidden = !st.available;
+      const btn = $('#updateBtn');
+      if (btn) btn.title = st.available ? `有新版本 v${st.latest.version}，点击更新` : '检查更新';
+      if (manual) openUpdateModal(st);
+      else if (st.available) toast('有新版本', `assh v${st.latest.version} 可用，点击顶栏更新按钮升级`, 'ok');
+      return st;
+    } catch (e) {
+      if (manual) toast('检查更新失败', e.message, 'err');
+      return null;
+    }
+  }
+  function openUpdateModal(st) {
+    st = st || S.update;
+    if (!st) { checkUpdate(true); return; }
+    if (st.error) { toast('检查更新失败', st.error, 'err'); return; }
+    const rel = st.latest || {};
+    openModal(`
+      <div class="modal-head"><div><h2>${st.available ? '发现新版本' : '已是最新版本'}</h2>
+      <div class="sub">当前 v${esc(st.current)}${rel.version ? ' · 最新 v' + esc(rel.version) : ''}${rel.publishedAt ? ' · ' + esc(new Date(rel.publishedAt).toLocaleDateString('zh-CN')) : ''}</div></div>
+      <span class="spacer"></span><button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
+      <div class="modal-body">
+        ${st.available ? `<p class="small">更新会从 GitHub 下载 <span class="code-inline">${esc(rel.assetName || '')}</span>，校验 SHA256 后替换本程序并自动重启，旧版保留为 .bak 备份。数据目录不受影响。</p>
+        ${rel.notes ? `<div class="field"><label>更新说明</label><div class="small" style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc(rel.notes.slice(0, 3000))}</div></div>` : ''}`
+        : '<p class="small">你正在运行最新版本。</p>'}
+      </div>
+      <div class="modal-foot"><button class="btn" data-close>关闭</button><span class="spacer"></span>
+      ${st.available ? '<button class="btn primary" data-act="update-apply">立即更新并重启</button>' : '<button class="btn" data-act="update-check">重新检查</button>'}</div>`);
+  }
+  async function applyUpdate() {
+    toast('正在更新', '下载并校验中，完成后自动重启…', 'ok');
+    try {
+      const res = await api('/update/apply', { method: 'POST' });
+      if (res.updated) {
+        closeModal();
+        toast('更新完成', '已升级到 v' + res.version + '，正在重启，页面将自动恢复', 'ok');
+        setTimeout(() => location.reload(), 3500);
+      } else {
+        toast('已是最新版本', 'v' + res.version, 'ok');
+      }
+    } catch (e) { toast('更新失败', e.message, 'err'); }
+  }
+
   async function loadPlugins() {
     try { S.plugins = await api('/plugins'); } catch (e) { toast('读取插件失败', e.message, 'err'); S.plugins = { plugins: [], recipes: [], dir: '' }; }
   }
@@ -3187,7 +3235,7 @@
   function settingsData() {
     const st = S.settings || {};
     return `<div class="list prefs">
-      <div class="row pref"><div class="who"><div class="name">版本</div><div class="sub">assh</div></div><span class="note">${esc(st.version || S.state?.server?.version || '')}</span></div>
+      <div class="row pref"><div class="who"><div class="name">版本</div><div class="sub">assh${S.update?.available ? ' · 有新版本 v' + esc(S.update.latest.version) : ''}</div></div><span class="note">v${esc(st.version || S.state?.server?.version || '')}</span><button type="button" class="text action" data-act="update-check">${S.update?.available ? '立即更新' : '检查更新'}</button></div>
       <div class="row pref"><div class="who"><div class="name">数据目录</div><div class="sub mono">${esc(st.dataDir || '~/.assh')}</div></div></div>
       <div class="row pref"><div class="who"><div class="name">脱敏映射</div><div class="sub">只保存在这台机器上</div></div><span class="note">${st.maskedCount ?? 0} 条</span></div>
       <div class="row pref"><div class="who"><div class="name">服务器</div></div><span class="note">${S.state?.stats?.hosts ?? 0} 台</span></div>
@@ -3788,6 +3836,8 @@
     'probe-all': probeAll,
     'probe-one': (el) => probeOne(el.dataset.id),
     'plugins-reload': async () => { await loadPlugins(); render(); },
+    'update-check': () => checkUpdate(true),
+    'update-apply': () => applyUpdate(),
     'market-load': () => loadMarket(),
     'market-search': () => { S.marketQuery = $('#marketFind')?.value || ''; loadMarket(); },
     'market-url-install': async () => {
@@ -4236,6 +4286,7 @@
       document.body.classList.remove('menu');
       navigate(b.dataset.page);
     });
+    $('#updateBtn')?.addEventListener('click', () => { document.body.classList.remove('menu'); if (S.update) openUpdateModal(); else checkUpdate(true); });
     $('#paletteBtn')?.addEventListener('click', () => { document.body.classList.remove('menu'); if (S.palette.open) closePalette(); else openPalette(); });
     $('#approvalsBtn')?.addEventListener('click', () => { document.body.classList.remove('menu'); openApprovals(); });
     $('#menuBtn')?.addEventListener('click', () => {
@@ -4281,6 +4332,8 @@
     const wantActivity = savedActivity == null ? wide : savedActivity === '1';
     setActivity(wantActivity && window.innerWidth > 1100, false);
     connectEvents();
+    setTimeout(() => checkUpdate(false), 2500);
+    setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
     await refreshState(false);
     startStatePoll();
     // Prefetch chat sessions quietly so pages are warm.
