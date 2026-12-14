@@ -140,3 +140,105 @@ func mustJSONString(v any) string {
 	}
 	return string(b)
 }
+
+// --- market ---
+
+func (s *Server) pluginMarket(w http.ResponseWriter, r *http.Request) {
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	installed := map[string]string{}
+	for _, mf := range s.Plugins.Discover() {
+		installed[mf.ID] = mf.Version
+	}
+	out := map[string]any{"installed": installed}
+	if idx, err := s.Plugins.FetchIndex(r.Context(), ""); err != nil {
+		out["indexError"] = err.Error()
+		out["index"] = []any{}
+	} else {
+		entries := []plugin.IndexEntry{}
+		for _, e := range idx.Plugins {
+			e.Installed = installed[e.ID]
+			if q == "" || strings.Contains(strings.ToLower(e.Name+" "+e.ID+" "+e.Description+" "+strings.Join(e.Tags, " ")), q) {
+				entries = append(entries, e)
+			}
+		}
+		out["index"] = entries
+	}
+	if gh, err := s.Plugins.SearchGitHub(r.Context(), q); err != nil {
+		out["githubError"] = err.Error()
+		out["github"] = []any{}
+	} else {
+		for i := range gh {
+			gh[i].Installed = installed[gh[i].ID]
+		}
+		out["github"] = gh
+	}
+	writeJSON(w, 200, out)
+}
+
+type pluginSourceIn struct {
+	Source string         `json:"source"`
+	Entry  *plugin.Source `json:"entry"`
+}
+
+func (in pluginSourceIn) resolve() (plugin.Source, error) {
+	if in.Entry != nil && in.Entry.Repo != "" {
+		return *in.Entry, nil
+	}
+	return plugin.ParseSource(in.Source)
+}
+
+func (s *Server) previewPlugin(w http.ResponseWriter, r *http.Request) {
+	var in pluginSourceIn
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	src, err := in.resolve()
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	mf, err := s.Plugins.Preview(r.Context(), src)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return
+	}
+	writeJSON(w, 200, mf)
+}
+
+func (s *Server) installPlugin(w http.ResponseWriter, r *http.Request) {
+	var in pluginSourceIn
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	src, err := in.resolve()
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	mf, err := s.Plugins.Install(r.Context(), src)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return
+	}
+	// Pure-data packs enable immediately; process plugins start disabled
+	// until the user reviews and enables them.
+	enabled := mf.Type != "tool"
+	_ = s.DB.SetPluginEnabled(mf.ID, enabled)
+	mf.Enabled = enabled
+	s.audit(r, "human", "plugin.install", "", mf.ID+" v"+mf.Version+" from "+src.String(), "")
+	s.Hub.Publish("settings_changed", map[string]any{"section": "plugins"})
+	writeJSON(w, 200, mf)
+}
+
+func (s *Server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Plugins.Uninstall(id); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.audit(r, "human", "plugin.uninstall", "", id, "")
+	s.Hub.Publish("settings_changed", map[string]any{"section": "plugins"})
+	writeJSON(w, 200, map[string]any{"ok": true, "id": id})
+}

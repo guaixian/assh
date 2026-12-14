@@ -1,0 +1,35 @@
+{
+  "plugins": [
+    {
+      "id": "k8s-ops", "name": "Kubernetes 巡检", "version": "1.0.0", "type": "command",
+      "description": "在装有 kubectl 的服务器上查看 Pod、节点与异常事件。纯命令包，不持有凭据。",
+      "author": "assh", "tags": ["kubernetes", "k8s", "容器"],
+      "commands": ["k8s-pods", "k8s-nodes", "k8s-events"],
+      "permissions": {"secrets": "none", "hosts": "selected"},
+      "source": {"repo": "guaixian/assh", "ref": "main", "subdir": "examples/plugins/k8s-ops"}
+    },
+    {
+      "id": "mysql-ops", "name": "MySQL 巡检", "version": "1.0.0", "type": "command",
+      "description": "连接数、慢语句与大表排行。纯命令包，不持有凭据。",
+      "author": "assh", "tags": ["mysql", "数据库"],
+      "commands": ["mysql-status", "mysql-slow", "mysql-big"],
+      "permissions": {"secrets": "none", "hosts": "selected"},
+      "source": {"repo": "guaixian/assh", "ref": "main", "subdir": "examples/plugins/mysql-ops"}
+    },
+    {
+      "id": "cert-ops", "name": "证书与备份检查", "version": "1.0.0", "type": "command",
+      "description": "Let's Encrypt 证书到期与备份目录新鲜度。纯命令包，不持有凭据。",
+      "author": "assh", "tags": ["证书", "备份", "tls"],
+      "commands": ["certs", "backups"],
+      "permissions": {"secrets": "none", "hosts": "selected"},
+      "source": {"repo": "guaixian/assh", "ref": "main", "subdir": "examples/plugins/cert-ops"}
+    },
+    {
+      "id": "tls-expiry", "name": "TLS 证书检查", "version": "0.1.0", "type": "tool",
+      "description": "从本地连接目标 TLS 端口，报告证书到期与剩余天数（进程插件，安装后默认停用待确认）。",
+      "author": "assh", "tags": ["tls", "证书"],
+      "permissions": {"network": ["目标 TLS 端口"], "secrets": "none"},
+      "source": {"repo": "guaixian/assh", "ref": "main", "subdir": "examples/plugin/tls-expiry"}
+    }
+  ]
+}

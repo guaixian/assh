@@ -1,0 +1,18 @@
+{
+  "id": "k8s-ops",
+  "name": "Kubernetes 巡检",
+  "version": "1.0.0",
+  "type": "command",
+  "description": "在装有 kubectl 的服务器上查看 Pod、节点与异常事件。",
+  "author": "assh",
+  "homepage": "https://github.com/guaixian/assh",
+  "permissions": {"secrets": "none", "hosts": "selected"},
+  "commands": [
+    {"name": "k8s-pods", "usage": "/k8s-pods @主机 [命名空间]", "description": "Pod 状态总览", "risk": "safe",
+     "command": "kubectl get pods {{args}} -o wide 2>&1 | head -60"},
+    {"name": "k8s-nodes", "usage": "/k8s-nodes @主机", "description": "节点状态与资源", "risk": "safe",
+     "command": "kubectl get nodes -o wide; echo; kubectl top nodes 2>/dev/null || true"},
+    {"name": "k8s-events", "usage": "/k8s-events @主机", "description": "最近异常事件", "risk": "safe",
+     "command": "kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -30"}
+  ]
+}

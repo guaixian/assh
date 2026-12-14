@@ -1696,6 +1696,65 @@
   async function loadPlugins() {
     try { S.plugins = await api('/plugins'); } catch (e) { toast('读取插件失败', e.message, 'err'); S.plugins = { plugins: [], recipes: [], dir: '' }; }
   }
+  async function loadMarket() {
+    S.marketLoading = true;
+    try { S.market = await api('/plugins/market?q=' + encodeURIComponent(S.marketQuery || '')); }
+    catch (e) { S.market = { index: [], github: [], indexError: e.message }; }
+    S.marketLoading = false;
+    if (S.page === 'plugins') render();
+  }
+  function marketCard(e, fromGithub) {
+    const installed = e.installed;
+    const updatable = installed && e.version && installed !== e.version;
+    const src = JSON.stringify(e.source || {});
+    return `<div class="pm-card">
+      <div class="pm-top">
+        <div class="pm-logo">${esc((e.name || e.id || '?').trim().slice(0, 1).toUpperCase())}</div>
+        <div class="pm-who">
+          <div class="pm-name"><b>${esc(e.name || e.id)}</b>${e.version ? `<span class="pm-chip">v${esc(e.version)}</span>` : ''}${e.type ? `<span class="pm-chip soft">${esc(e.type)}</span>` : ''}</div>
+          <div class="pm-by">${esc(e.author || '')}${e.stars ? ' · ★ ' + e.stars : ''}${fromGithub ? ' · GitHub' : ' · 官方索引'}</div>
+        </div>
+        ${updatable ? `<button class="pm-act primary" data-act="plugin-install" data-source='${esc(src)}'>更新</button>`
+          : installed ? `<button class="pm-act" data-act="plugin-uninstall" data-id="${esc(e.id)}">卸载</button>`
+          : `<button class="pm-act primary" data-act="plugin-preview" data-source='${esc(src)}'>安装</button>`}
+      </div>
+      <p class="pm-sum">${esc(e.description || '没有描述。')}</p>
+      <div class="pm-meta">
+        ${(e.commands || []).map((c) => `<span class="pm-chip">/${esc(c)}</span>`).join('')}
+        ${(e.tags || []).map((t) => `<span class="pm-chip soft">${esc(t)}</span>`).join('')}
+        ${installed ? `<span class="pm-chip up">已安装 v${esc(installed)}</span>` : ''}
+      </div>
+    </div>`;
+  }
+  async function previewPlugin(sourceJSON) {
+    let mf;
+    try { mf = await api('/plugins/preview', { method: 'POST', body: { entry: JSON.parse(sourceJSON) } }); }
+    catch (e) { toast('读取插件信息失败', e.message, 'err'); return; }
+    const perm = mf.permissions || {};
+    const permLines = [
+      perm.secrets === 'none' || !perm.secrets ? '不接触任何凭据' : '凭据：' + perm.secrets,
+      (perm.network || []).length ? '网络：' + perm.network.join('、') : '不发起网络请求',
+      mf.type === 'tool' ? '本地进程运行，安装后默认停用，确认后再启用' : '纯命令包，命令由 assh 代跑并走审批',
+    ];
+    openModal(`
+      <div class="modal-head"><div><h2>安装 ${esc(mf.name)}</h2><div class="sub">v${esc(mf.version || '—')} · ${esc(mf.author || '')} · ${esc(mf.type || 'tool')}</div></div><span class="spacer"></span><button class="icon-btn tiny" data-close aria-label="关闭">✕</button></div>
+      <div class="modal-body">
+        <p class="small">${esc(mf.description || '')}</p>
+        ${(mf.commands || []).length ? `<div class="field"><label>提供的 / 命令</label>${mf.commands.map((c) => `<div class="small"><span class="code-inline">/${esc(c.name)}</span> ${esc(c.description || '')} <span class="note">${esc(c.risk || 'safe')}</span></div>`).join('')}</div>` : ''}
+        ${(mf.tools || []).length ? `<div class="field"><label>提供的工具</label>${mf.tools.map((t) => `<div class="small"><span class="code-inline">${esc(t.name)}</span> ${esc(t.description || '')}</div>`).join('')}</div>` : ''}
+        <div class="field"><label>权限</label>${permLines.map((l) => `<div class="small">· ${esc(l)}</div>`).join('')}</div>
+      </div>
+      <div class="modal-foot"><button class="btn" data-close>取消</button><span class="spacer"></span>
+        <button class="btn primary" data-act="plugin-install" data-source='${esc(sourceJSON)}'>确认安装</button></div>`);
+  }
+  async function installPlugin(sourceJSON) {
+    try {
+      const mf = await api('/plugins/install', { method: 'POST', body: { entry: JSON.parse(sourceJSON) } });
+      closeModal();
+      toast('已安装', mf.name + ' v' + (mf.version || '') + (mf.enabled ? '' : '（默认停用，确认后启用）'), 'ok');
+      await loadPlugins(); await loadMarket();
+    } catch (e) { toast('安装失败', e.message, 'err'); }
+  }
   function pluginCard(p) {
     const initial = (p.name || p.id || '?').trim().slice(0, 1).toUpperCase();
     const tools = p.tools || [];
@@ -1746,6 +1805,19 @@
           <div class="pm-sechead"><h3>已安装</h3><span>本地子进程，通过 JSON-RPC 暴露工具</span></div>
           ${plugins.length ? `<div class="pm-grid">${plugins.map(pluginCard).join('')}</div>` :
             `<div class="pm-empty">${ic('plug', 20)}<b>还没有安装插件</b><span>把插件目录放进 <span class="code-inline">${esc(data.dir || '~/.assh/plugins')}</span>，其中包含 plugin.json 与可执行文件。</span></div>`}
+        </section>
+        <section class="pm-sec">
+          <div class="pm-sechead"><h3>插件市场</h3><span>官方索引 + GitHub topic:assh-plugin，安装前先看权限</span></div>
+          <div class="pm-find" style="margin-bottom:10px"><span>⌕</span><input id="marketFind" value="${esc(S.marketQuery || '')}" placeholder="搜索市场，或粘贴 GitHub 仓库 URL 直接安装…" autocomplete="off">
+            <button class="btn sm" data-act="market-search">搜索</button>
+            <button class="btn sm primary" data-act="market-url-install">从 URL 安装</button></div>
+          ${S.marketLoading ? '<div class="pm-empty">正在拉取索引…</div>'
+            : S.market ? `
+              ${S.market.indexError ? `<div class="pm-empty">官方索引拉取失败：${esc(S.market.indexError)}</div>` : ''}
+              ${(S.market.index || []).length ? `<div class="pm-grid">${S.market.index.map((e) => marketCard(e, false)).join('')}</div>` : ''}
+              ${(S.market.github || []).length ? `<div class="pm-sechead" style="margin-top:14px"><h3>GitHub</h3><span>topic:assh-plugin</span></div><div class="pm-grid">${S.market.github.map((e) => marketCard(e, true)).join('')}</div>` : ''}
+              ${!(S.market.index || []).length && !(S.market.github || []).length && !S.market.indexError ? '<div class="pm-empty">没有匹配的插件。把你的插件仓库打上 topic <span class="code-inline">assh-plugin</span> 就会出现在这里。</div>' : ''}`
+            : '<div class="pm-empty"><button class="btn sm" data-act="market-load">加载市场</button></div>'}
         </section>
         <section class="pm-sec">
           <div class="pm-sechead"><h3>内置配方</h3><span>一键执行常见诊断，零配置可用</span></div>
@@ -3716,6 +3788,26 @@
     'probe-all': probeAll,
     'probe-one': (el) => probeOne(el.dataset.id),
     'plugins-reload': async () => { await loadPlugins(); render(); },
+    'market-load': () => loadMarket(),
+    'market-search': () => { S.marketQuery = $('#marketFind')?.value || ''; loadMarket(); },
+    'market-url-install': async () => {
+      const v = ($('#marketFind')?.value || '').trim();
+      if (!v) { toast('先粘贴 GitHub 仓库 URL', '例如 https://github.com/owner/repo', 'err'); return; }
+      try {
+        const mf = await api('/plugins/preview', { method: 'POST', body: { source: v } });
+        await previewPlugin(JSON.stringify(mf.source));
+      } catch (e) { toast('读取插件信息失败', e.message, 'err'); }
+    },
+    'plugin-preview': (el) => previewPlugin(el.dataset.source),
+    'plugin-install': (el) => installPlugin(el.dataset.source),
+    'plugin-uninstall': async (el) => {
+      if (!await confirmModal('卸载插件', '将删除插件目录 ' + el.dataset.id + '。')) return;
+      try {
+        await api('/plugins/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+        toast('已卸载', el.dataset.id, 'ok');
+        await loadPlugins(); await loadMarket();
+      } catch (e) { toast('卸载失败', e.message, 'err'); }
+    },
     'plugin-toggle': async (el) => {
       try {
         await api(`/plugins/${encodeURIComponent(el.dataset.id)}/toggle`, { method: 'POST', body: { enabled: el.dataset.enabled === '1' } });
