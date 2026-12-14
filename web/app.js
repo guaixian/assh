@@ -1437,11 +1437,12 @@
           ${S.chat.pendingApproval ? `<div style="padding:9px 14px 0">${approveRow(S.chat.pendingApproval)}</div>` : ''}
           <div class="chat-scroll" id="chatScroll">${chatMessagesHTML()}</div>
           <div class="chat-composer">
+            <div class="chat-menu" id="chatMenu" hidden></div>
             <div class="composer-box">
-              <textarea id="chatInput" placeholder="${hosts.length ? '例如：检查 web1 的磁盘，找出占用最大的目录，并给出清理建议' : '先添加服务器，再来问 AI'}" rows="1"></textarea>
+              <textarea id="chatInput" placeholder="${hosts.length ? '输入 / 看命令，@ 指定服务器，例如 /health @web1 或 @all 检查磁盘' : '先添加服务器，再来问 AI'}" rows="1"></textarea>
               <button class="btn primary" data-act="chat-send" ${S.chat.sending ? 'disabled' : ''}>${S.chat.sending ? '<span class="spinner"></span>' : '发送'}</button>
             </div>
-            <div class="composer-hint"><span>Enter 发送 · Shift+Enter 换行</span><span id="chatMasked">${S.chat.masked ? `已脱敏 ${S.chat.masked} 处` : ''}</span><span class="spacer"></span><span>工具调用会显示在这里，破坏性操作需要审批</span></div>
+            <div class="composer-hint"><span>Enter 发送 · / 命令 · @ 指定服务器</span><span id="chatMasked">${S.chat.masked ? `已脱敏 ${S.chat.masked} 处` : ''}</span><span class="spacer"></span><span>工具调用会显示在这里，破坏性操作需要审批</span></div>
           </div>
         </div>
       </div>
@@ -1538,12 +1539,71 @@
       </div>
       <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>取消</button><button class="btn primary" data-act="chat-context-save">应用</button></div>`);
   }
+  const SLASH_COMMANDS = [
+    ['help', '列出所有命令'], ['hosts', '列出服务器'], ['health', '服务器体检'],
+    ['logs', '最近错误日志'], ['ports', '监听端口'], ['disk', '磁盘占用 Top'],
+    ['docker', '容器状态'], ['security', '安全检查'], ['probe', '采集系统信息'],
+    ['run', '直接执行命令'], ['service', 'systemd 服务'], ['history', '命令历史'],
+  ];
+  // Composer completion: "/" at the start lists commands, "@" anywhere
+  // lists hosts/groups/tags so names never have to be memorized.
+  function chatMenuItems(value, caret) {
+    const before = value.slice(0, caret);
+    const slash = before.match(/^\/([\w-]*)$/);
+    if (slash) {
+      return SLASH_COMMANDS
+        .filter(([n]) => n.startsWith(slash[1].toLowerCase()))
+        .map(([n, d]) => ({ label: '/' + n, desc: d, insert: '/' + n + ' ', from: 0 }));
+    }
+    const at = before.match(/@([^\s@]*)$/);
+    if (at) {
+      const q = at[1].toLowerCase();
+      const hosts = S.state?.hosts || [];
+      const items = [{ label: '@all', desc: '全部服务器', insert: '@all ' }];
+      for (const h of hosts) items.push({ label: '@' + h.name, desc: `${h.group || ''} ${h.addr}`.trim(), insert: '@' + h.name + ' ' });
+      for (const g of [...new Set(hosts.map((h) => h.group).filter(Boolean))]) {
+        items.push({ label: '@group:' + g, desc: '分组', insert: '@group:' + g + ' ' });
+      }
+      for (const t of [...new Set(hosts.flatMap((h) => h.tags || []))]) {
+        items.push({ label: '@tag:' + t, desc: '标签', insert: '@tag:' + t + ' ' });
+      }
+      return items
+        .filter((i) => i.label.toLowerCase().includes(q))
+        .slice(0, 9)
+        .map((i) => ({ ...i, from: caret - at[0].length }));
+    }
+    return [];
+  }
+  function paintChatMenu() {
+    const ta = $('#chatInput');
+    const menu = $('#chatMenu');
+    if (!ta || !menu) return;
+    const items = chatMenuItems(ta.value, ta.selectionStart ?? ta.value.length);
+    S.chat.menu = items;
+    S.chat.menuIdx = Math.min(S.chat.menuIdx || 0, Math.max(0, items.length - 1));
+    if (!items.length) { menu.hidden = true; menu.innerHTML = ''; return; }
+    menu.hidden = false;
+    menu.innerHTML = items.map((i, idx) => `<button class="chat-menu-item ${idx === S.chat.menuIdx ? 'on' : ''}" data-act="chat-menu-item" data-idx="${idx}"><b>${esc(i.label)}</b><span>${esc(i.desc)}</span></button>`).join('');
+  }
+  function applyChatMenu(idx) {
+    const ta = $('#chatInput');
+    const item = (S.chat.menu || [])[idx];
+    if (!ta || !item) return;
+    const caret = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, item.from) + item.insert + ta.value.slice(caret);
+    const pos = item.from + item.insert.length;
+    ta.focus();
+    try { ta.setSelectionRange(pos, pos); } catch (_) {}
+    S.chat.menuIdx = 0;
+    paintChatMenu();
+  }
+
   async function sendChat(textArg) {
     if (S.chat.sending) return;
     const ta = $('#chatInput');
     const text = (textArg || ta?.value || '').trim();
     if (!text) return;
-    if (!S.state?.aiConfigured) { toast('AI 未配置', '请在「设置 → AI」填写协议、地址与模型。', 'warn'); navigate('settings'); return; }
+    if (!S.state?.aiConfigured && !text.startsWith('/')) { toast('AI 未配置', '请在「设置 → AI」填写协议、地址与模型。', 'warn'); navigate('settings'); return; }
     if (ta) ta.value = '';
     S.chat.sending = true;
     S.chat.streaming = { text: '', steps: [] };
@@ -3577,6 +3637,7 @@
       toast('上下文已更新', S.chat.selectedHosts.length ? `${S.chat.selectedHosts.length} 台服务器` : '未限定主机', 'ok');
     },
     'chat-send': () => sendChat(),
+    'chat-menu-item': (el) => applyChatMenu(Number(el.dataset.idx)),
     'chat-suggest': (el) => sendChat(el.dataset.text),
     'drawer-close': () => closeDrawer(),
     'drawer-tab': (el) => drawerTab(el.dataset.tab),
@@ -3997,6 +4058,7 @@
         if (rp) { rp.playing = false; clearTimeout(rp.timer); rpShow(Number(t.value)); }
       } else if (t.id === 'chatInput') {
         autoGrow(t);
+        paintChatMenu();
       } else if (t.id === 'paletteInput') {
         S.palette.idx = 0;
         renderPalette(t.value);
@@ -4053,6 +4115,20 @@
         return;
       }
       if (t(e, 'chatInput')) {
+        const menuOpen = (S.chat.menu || []).length && !$('#chatMenu')?.hidden;
+        if (menuOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          e.preventDefault();
+          const n = S.chat.menu.length;
+          S.chat.menuIdx = ((S.chat.menuIdx || 0) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+          paintChatMenu();
+          return;
+        }
+        if (menuOpen && (e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) {
+          e.preventDefault();
+          applyChatMenu(S.chat.menuIdx || 0);
+          return;
+        }
+        if (menuOpen && e.key === 'Escape') { S.chat.menu = []; paintChatMenu(); return; }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
         else if (e.key === 'Enter' && mod) { e.preventDefault(); sendChat(); }
         return;

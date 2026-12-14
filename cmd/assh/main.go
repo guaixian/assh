@@ -627,10 +627,6 @@ func cmdChat(args []string) {
 	msg := strings.Join(fs.Args(), " ")
 	a := openApp(*home)
 	defer a.Close()
-	if !a.AI.Configured() {
-		fmt.Println("请先配置 AI：assh serve 后在「设置 → AI」中填写")
-		return
-	}
 	if strings.TrimSpace(msg) == "" {
 		msg = "请先列出所有服务器，给出当前健康概览。"
 	}
@@ -665,6 +661,10 @@ func cmdChat(args []string) {
 			ans, _ := readLine()
 			return strings.EqualFold(strings.TrimSpace(ans), "y"), nil
 		}
+	}
+	if !a.AI.Configured() && !strings.HasPrefix(strings.TrimSpace(msg), "/") {
+		fmt.Println("请先配置 AI：assh serve 后在「设置 → AI」中填写（/ 命令不需要 AI，例如 assh chat /help）")
+		return
 	}
 	res, err := a.AI.Chat(context.Background(), ai.ChatRequest{
 		SessionID: *session, Message: msg, HostIDs: splitCSV(*hostsFlag),

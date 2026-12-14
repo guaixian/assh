@@ -493,6 +493,13 @@ a:hover { text-decoration: underline; }
 .composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 14%, transparent); }
 .composer-box textarea { flex: 1; background: none; border: 0; outline: none; resize: none; min-height: 24px; max-height: 140px; padding: 4px 0; font-size: 12.8px; line-height: 1.5; }
 .composer-box textarea::placeholder { color: var(--faint); }
+.chat-composer { position: relative; }
+.chat-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 40; display: grid; gap: 1px; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--pop-bg); backdrop-filter: blur(14px); box-shadow: var(--shadow); max-height: 320px; overflow-y: auto; }
+.chat-menu[hidden] { display: none; }
+.chat-menu-item { display: flex; align-items: baseline; gap: 10px; padding: 7px 9px; border: 0; border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.chat-menu-item b { font-weight: 600; min-width: 110px; }
+.chat-menu-item span { color: var(--muted); font-size: 11.5px; }
+.chat-menu-item.on, .chat-menu-item:hover { background: var(--card-2); }
 .composer-hint { display: flex; align-items: center; gap: 8px; margin-top: 5px; padding: 0 3px; font-size: 10px; color: var(--faint); }
 .chat-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; }
 .chat-empty .mark { width: 44px; height: 44px; border-radius: 13px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 22px; }
@@ -1214,3 +1221,89 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
   .model-pick { flex-wrap: wrap; }
 }
 .msk-demo > div + div { border-top: 1px solid var(--line-2); }
+
+/* ---------- visual uplift: masking & routing feel alive at rest ---------- */
+/* Masking card: soft accent sheen, gradient headline number, bars that
+   read as a chart, and packets visibly travelling the flow links. */
+.msk-card {
+  background:
+    radial-gradient(560px 220px at 12% -40px, color-mix(in srgb, var(--accent) 13%, transparent), transparent 70%),
+    radial-gradient(420px 200px at 96% -30px, color-mix(in srgb, var(--green) 10%, transparent), transparent 70%),
+    var(--card);
+  box-shadow: var(--shadow-sm);
+}
+.msk-title h2 { font-size: 16.5px; }
+.msk-num {
+  font-size: 52px;
+  background: linear-gradient(92deg, var(--fg) 30%, var(--accent));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.msk-stat { padding: 7px 11px; border: 1px solid var(--line-2); border-radius: 10px; background: color-mix(in srgb, var(--card) 72%, transparent); }
+.msk-stat b { font-size: 16px; }
+.msk-days { height: 44px; gap: 4px; }
+.msk-day {
+  border-radius: 3px 3px 1px 1px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 78%, white), color-mix(in srgb, var(--accent) 34%, var(--pill)));
+  transition: transform .18s var(--ease), filter .18s;
+}
+.msk-day.zero { background: var(--pill); }
+.msk-day.now { background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--violet))); box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent); }
+.msk-day:hover, .msk-day:focus-visible { filter: brightness(1.18); }
+.msk-flow { padding: 14px 16px 16px; background: color-mix(in srgb, var(--card-2) 65%, transparent); }
+.msk-flow-node { padding: 7px 13px; font-size: 12px; background: var(--card); box-shadow: var(--shadow-sm); }
+.msk-flow-node b { color: var(--accent); }
+.msk-flow-link { overflow: visible; background: linear-gradient(90deg, var(--line), color-mix(in srgb, var(--accent) 45%, var(--line)), var(--line)); }
+.msk-flow-link i { opacity: 1; background: none; animation: none; }
+.msk-flow-link i::before, .msk-flow-link i::after {
+  content: ""; position: absolute; top: 50%; left: 0; width: 7px; height: 7px; margin-top: -3.5px;
+  border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
+  animation: mskPacket 2.6s var(--ease) infinite;
+}
+.msk-flow-link i::after { animation-delay: 1.3s; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
+@keyframes mskPacket {
+  0% { left: 0; opacity: 0; transform: scale(.6); }
+  14% { opacity: 1; transform: scale(1); }
+  86% { opacity: 1; transform: scale(1); }
+  100% { left: calc(100% - 7px); opacity: 0; transform: scale(.6); }
+}
+.msk-kind.hit { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.msk-live i { animation: dotPing 1.9s var(--ease) infinite; }
+
+/* Routing stage: dotted canvas, breathing hub, glowing live wires,
+   narration caption that reads like a status line, not a footnote. */
+.rt {
+  background:
+    radial-gradient(620px 260px at 50% -60px, color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%),
+    var(--card);
+  box-shadow: var(--shadow-sm);
+}
+.rt-stage {
+  border-radius: 12px;
+  background-image: radial-gradient(color-mix(in srgb, var(--muted) 26%, transparent) 1px, transparent 1.4px);
+  background-size: 22px 22px;
+  background-position: center;
+}
+.rt-node, .rt-accts li { box-shadow: var(--shadow-sm); }
+.rt-node:hover, .rt-accts li:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(20,22,30,.09), var(--shadow-sm); }
+.rt-hub { position: relative; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.rt-hub::after {
+  content: ""; position: absolute; inset: -7px; border-radius: 16px; pointer-events: none;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  animation: hubRing 2.8s var(--ease) infinite;
+}
+@keyframes hubRing {
+  0% { transform: scale(.985); opacity: .9; }
+  55% { transform: scale(1.03); opacity: .25; }
+  100% { transform: scale(.985); opacity: .9; }
+}
+.rt-wires path { stroke-width: 1.6; }
+.rt-wires path.lit, .rt-wires path.linked { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--agent, var(--accent)) 65%, transparent)); }
+.rt-cap { font-size: 14px; font-weight: 550; }
+.rt-cap::before { content: "›"; margin-right: 8px; color: var(--accent); font-weight: 700; }
+.rt-stat { padding: 5px 11px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--card-2); }
+.rt-req { transition: background .14s, opacity .25s, transform .18s var(--ease); }
+.rt-req:hover { transform: translateX(2px); }
+@media (prefers-reduced-motion: reduce) {
+  .msk-flow-link i::before, .msk-flow-link i::after, .rt-hub::after, .msk-live i { animation: none; }
+}
