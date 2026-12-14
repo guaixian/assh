@@ -244,7 +244,13 @@ func (m *Manager) dialSeen(ctx context.Context, h store.Host, fresh bool, seen m
 	}
 	m.mu.Lock()
 	if old, ok := m.pool[key]; ok && old.client != client {
-		_ = old.client.Close() // concurrent dial won the race; don't leak it
+		// Another goroutine pooled a connection first and may already be
+		// running commands on it. Keep theirs, drop ours.
+		old.inUse++
+		old.lastUsed = time.Now()
+		m.mu.Unlock()
+		_ = client.Close()
+		return old.client, nil
 	}
 	m.pool[key] = &pooled{client: client, lastUsed: time.Now(), inUse: 1, key: key}
 	m.mu.Unlock()
@@ -608,14 +614,25 @@ func (m *Manager) withSFTP(ctx context.Context, h store.Host, fn func(*sftp.Clie
 		return err
 	}
 	defer sc.Close()
-	return fn(sc)
+	// SFTP operations ignore ctx once started; a wedged subsystem would
+	// hang the handler and leak the pooled connection forever. Run the
+	// op aside and evict the connection on timeout.
+	done := make(chan error, 1)
+	go func() { done <- fn(sc) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		m.evict(client)
+		return ctx.Err()
+	}
 }
 
 func (m *Manager) ListDir(ctx context.Context, h store.Host, path string) ([]FileInfo, error) {
 	if path == "" {
 		path = "."
 	}
-	var out []FileInfo
+	out := []FileInfo{}
 	err := m.withSFTP(ctx, h, func(sc *sftp.Client) error {
 		info, err := sc.Stat(path)
 		if err != nil {
@@ -901,7 +918,7 @@ func (m *Manager) Processes(ctx context.Context, h store.Host, limit int) ([]Pro
 	if err != nil && r.Stdout == "" {
 		return nil, err
 	}
-	var out []Process
+	out := []Process{}
 	for _, line := range strings.Split(r.Stdout, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 7 {
@@ -939,7 +956,7 @@ func (m *Manager) Services(ctx context.Context, h store.Host) ([]Service, error)
 	if err != nil && r.Stdout == "" {
 		return nil, err
 	}
-	var out []Service
+	out := []Service{}
 	for _, line := range strings.Split(r.Stdout, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 5 || !strings.HasSuffix(f[0], ".service") {
@@ -991,7 +1008,7 @@ func (m *Manager) Containers(ctx context.Context, h store.Host) ([]Container, er
 	if err != nil && r.Stdout == "" {
 		return nil, err
 	}
-	var out []Container
+	out := []Container{}
 	for _, line := range strings.Split(r.Stdout, "\n") {
 		f := strings.SplitN(line, "|", 6)
 		if len(f) < 5 || f[0] == "" {

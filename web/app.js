@@ -223,7 +223,7 @@
     openModal(html);
     $('.modal', $('#modalRoot'))?.classList.add('wide');
   }
-  function closeModal() { S.approvalSeq = (S.approvalSeq || 0) + 1; const r = $('#modalRoot'); if (r) r.innerHTML = ''; }
+  function closeModal() { S.approvalSeq = (S.approvalSeq || 0) + 1; if (S.confirmResolve) { const r = S.confirmResolve; S.confirmResolve = null; r(false); } const el = $('#modalRoot'); if (el) el.innerHTML = ''; }
 
   function confirmModal(title, body, okLabel = '确认', danger = true) {
     return new Promise((resolve) => {
@@ -234,8 +234,9 @@
           <button class="btn" data-cancel>取消</button>
           <button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(okLabel)}</button>
         </div>`);
-      $('#modalRoot [data-ok]').onclick = () => { closeModal(); resolve(true); };
-      $('#modalRoot [data-cancel]').onclick = () => { closeModal(); resolve(false); };
+      S.confirmResolve = resolve;
+      $('#modalRoot [data-ok]').onclick = () => { S.confirmResolve = null; closeModal(); resolve(true); };
+      $('#modalRoot [data-cancel]').onclick = () => { S.confirmResolve = null; closeModal(); resolve(false); };
     });
   }
 
@@ -633,14 +634,15 @@
       if (!S.approvals.some((a) => a.id === d.id)) S.approvals.unshift(d);
       updateApprovalBadge();
       toast('需要审批', `${d.hostName || ''} · ${trunc(d.command || '', 60)}`, 'warn', { label: '处理', fn: () => openApprovals() });
-      if (S.page === 'chat') { S.chat.pendingApproval = d; renderChatMessages(); }
-      if (S.page === 'overview' || S.page === 'hosts') render();
+      if (S.page === 'chat') { S.chat.pendingApproval = d; const v = $('#chatInput')?.value; render(); const ta = $('#chatInput'); if (ta && v) ta.value = v; }
+      if (S.page === 'overview' || S.page === 'hosts') { const v = $('#quickCmd')?.value; render(); const q = $('#quickCmd'); if (q && v) { q.value = v; q.focus(); } }
       if ($('#modalRoot .modal.approval-inbox')) openApprovals();
       const dot = $('#activityDot'); if (dot) dot.hidden = false;
     });
     on('approval_decided', (d) => {
       pushActivity('approval_decided', d);
       S.approvals = S.approvals.filter((a) => a.id !== d.id);
+      if (S.chat.pendingApproval?.id === d.id) { S.chat.pendingApproval = null; if (S.page === 'chat') render(); }
       updateApprovalBadge();
       refreshSoon();
       if ($('#modalRoot .modal.approval-inbox')) { if (S.approvals.length) openApprovals(); else closeModal(); }
@@ -663,12 +665,14 @@
       updateStreamBubble();
     });
     on('chat_tool_start', (d) => {
+      if (d.sessionId && S.chat.id && d.sessionId !== S.chat.id) return;
       pushActivity('chat_tool_start', d);
       if (!S.chat.streaming) S.chat.streaming = { text: '', steps: [] };
       S.chat.streaming.steps.push({ name: d.name, arguments: d.arguments, status: 'running' });
       updateStreamBubble();
     });
     on('chat_tool_result', (d) => {
+      if (d.sessionId && S.chat.id && d.sessionId !== S.chat.id) return;
       if (!S.chat.streaming) S.chat.streaming = { text: '', steps: [] };
       const step = S.chat.streaming.steps.find((x) => x.status === 'running' && x.name === d.name) || S.chat.streaming.steps[S.chat.streaming.steps.length - 1];
       if (step) Object.assign(step, d);
@@ -682,6 +686,7 @@
       if (hint) hint.textContent = S.chat.masked ? `已脱敏 ${S.chat.masked} 处` : '';
     });
     on('chat_error', (d) => {
+      if (d.sessionId && S.chat.id && d.sessionId !== S.chat.id) return;
       S.chat.sending = false;
       S.chat.streaming = null;
       toast('AI 请求失败', d.message || '', 'err');
@@ -1605,9 +1610,11 @@
     if (!text) return;
     if (!S.state?.aiConfigured && !text.startsWith('/')) { toast('AI 未配置', '请在「设置 → AI」填写协议、地址与模型。', 'warn'); navigate('settings'); return; }
     if (ta) ta.value = '';
+    S.chat.menu = []; const cm = $('#chatMenu'); if (cm) { cm.hidden = true; cm.innerHTML = ''; }
     S.chat.sending = true;
     S.chat.streaming = { text: '', steps: [] };
     S.chat.masked = 0;
+    const sendSession = S.chat.id;
     S.chat.msgs.push({ role: 'user', content: text, id: Date.now() });
     renderChatMessages();
     const btn = $('[data-act="chat-send"]');
@@ -1619,7 +1626,7 @@
       if (res.sessionId) S.chat.id = res.sessionId;
       // Never let a short final payload clobber the full streamed reply.
       const content = (res.message || '').length >= streamed.length ? (res.message || '') : streamed;
-      S.chat.msgs.push({ role: 'assistant', content, metaJson: JSON.stringify({ steps }), id: Date.now() + 1 });
+      if (S.chat.id === sendSession || !sendSession) S.chat.msgs.push({ role: 'assistant', content, metaJson: JSON.stringify({ steps }), id: Date.now() + 1 });
       S.chat.streaming = null;
       S.chat.sending = false;
       S.chat.masked = res.masked || S.chat.masked;
@@ -1737,26 +1744,39 @@
       ${st.available ? '<button class="btn primary" data-act="update-apply">立即更新并重启</button>' : '<button class="btn" data-act="update-check">重新检查</button>'}</div>`);
   }
   async function applyUpdate() {
+    if (S.updating) return;
+    S.updating = true;
     toast('正在更新', '下载并校验中，完成后自动重启…', 'ok');
     try {
       const res = await api('/update/apply', { method: 'POST' });
       if (res.updated) {
         closeModal();
         toast('更新完成', '已升级到 v' + res.version + '，正在重启，页面将自动恢复', 'ok');
-        setTimeout(() => location.reload(), 3500);
+        const poll = async (n) => {
+          try { const r = await fetch('/api/state'); if (r.ok) { location.reload(); return; } } catch (_) {}
+          if (n < 40) setTimeout(() => poll(n + 1), 1000);
+          else location.reload();
+        };
+        setTimeout(() => poll(0), 1500);
       } else {
         toast('已是最新版本', 'v' + res.version, 'ok');
       }
     } catch (e) { toast('更新失败', e.message, 'err'); }
+    S.updating = false;
   }
 
   async function loadPlugins() {
     try { S.plugins = await api('/plugins'); } catch (e) { toast('读取插件失败', e.message, 'err'); S.plugins = { plugins: [], recipes: [], dir: '' }; }
   }
   async function loadMarket() {
+    const seq = (S.marketSeq = (S.marketSeq || 0) + 1);
     S.marketLoading = true;
-    try { S.market = await api('/plugins/market?q=' + encodeURIComponent(S.marketQuery || '')); }
-    catch (e) { S.market = { index: [], github: [], indexError: e.message }; }
+    if (S.page === 'plugins') render();
+    let data;
+    try { data = await api('/plugins/market?q=' + encodeURIComponent(S.marketQuery || '')); }
+    catch (e) { data = { index: [], github: [], indexError: e.message }; }
+    if (seq !== S.marketSeq) return; // a newer search superseded this one
+    S.market = data;
     S.marketLoading = false;
     if (S.page === 'plugins') render();
   }
@@ -3188,7 +3208,7 @@
           <div class="field"><label>最大输出 tokens</label><input class="input" name="maxTokens" type="number" min="256" max="32768" step="128" value="${ai.maxTokens ?? 4096}"></div>
         </div>
         <div class="field"><label>附加系统提示词</label><textarea class="textarea" name="systemPrompt" rows="3" placeholder="例如：所有生产环境变更前先检查备份。">${esc(ai.systemPrompt || '')}</textarea></div>
-        <div class="row"><span class="note">${S.aiTest ? esc(S.aiTest) : '保存后会自动发送 hello 测试协议是否互通。'}</span><span class="spacer"></span><button type="button" class="text action" data-act="ai-test">测试连接</button><button type="submit" class="text primary">保存模型设置</button></div>
+        <div class="row"><span class="note" id="aiTestNote">${S.aiTest ? esc(S.aiTest) : '保存后会自动发送 hello 测试协议是否互通。'}</span><span class="spacer"></span><button type="button" class="text action" data-act="ai-test">测试连接</button><button type="submit" class="text primary">保存模型设置</button></div>
       </div>
     </form>
     <div class="list">
@@ -3502,8 +3522,23 @@
     } catch (e) { toast('保存失败', e.message, 'err'); }
   }
   async function testAIConnection(body) {
-    S.aiTest = '正在发送 hello 测试…';
-    if (S.page === 'settings') render();
+    // Manual test reads the live form so unsaved edits are what gets
+    // tested, and never re-renders (which would wipe those edits).
+    if (!body) {
+      const form = $('form[data-form="ai"]');
+      if (form) {
+        const fd = new FormData(form);
+        body = {
+          protocol: String(fd.get('protocol') || 'openai'),
+          baseUrl: String(fd.get('baseUrl') || '').trim(),
+          model: String(fd.get('model') || '').trim(),
+        };
+        const key = String(fd.get('apiKey') || '').trim();
+        if (key) body.apiKey = key;
+      }
+    }
+    const note = $('#aiTestNote');
+    if (note) note.textContent = '正在发送 hello 测试…';
     try {
       const res = await api('/ai/test', { method: 'POST', body: body || {} });
       S.aiTest = `✓ 互通：${res.protocol} · ${res.model} · ${res.latencyMs}ms · 回复「${res.reply}」`;
@@ -3512,7 +3547,8 @@
       S.aiTest = '✗ 测试失败：' + e.message;
       toast('AI 测试失败', e.message, 'err');
     }
-    if (S.page === 'settings') render();
+    const n2 = $('#aiTestNote');
+    if (n2) n2.textContent = S.aiTest;
   }
 
   async function saveSecurity(form) {
@@ -3567,6 +3603,7 @@
   const ACTIONS = {
     nav: (el) => navigate(el.dataset.page, el.dataset.arg || ''),
     'nav-hosts': () => navigate('hosts'),
+    'nav-settings': () => navigate('settings'),
     'nav-history': () => navigate('history'),
     refresh: async () => { await refreshState(false); render(); },
     'routing-refresh': async () => { await refreshState(false); render(); },
@@ -3919,8 +3956,9 @@
   }
 
   let routing = false;
+  let routeAgain = false;
   async function route() {
-    if (routing) return;
+    if (routing) { routeAgain = true; return; }
     routing = true;
     // A page change is a context switch. Do not leave a drawer, dialog or
     // palette floating above the new page: from the user's point of view that
@@ -3961,6 +3999,7 @@
     }
     routing = false;
     render();
+    if (routeAgain) { routeAgain = false; route(); return; }
     if (page !== prevPage) wagLogo();
     if (page === 'terminal' && arg && !term) setTimeout(() => mountTerminal(arg), 30);
   }
@@ -4185,6 +4224,9 @@
       const form = e.target.closest('form[data-form]');
       if (!form) return;
       e.preventDefault();
+      if (form.dataset.busy) return;
+      form.dataset.busy = '1';
+      setTimeout(() => { delete form.dataset.busy; }, 1200);
       const kind = form.dataset.form;
       try {
         if (kind === 'host') handleHostSubmit(form);
@@ -4299,6 +4341,7 @@
         else if (e.key === 'Enter' && mod) { e.preventDefault(); sendChat(); }
         return;
       }
+      if (t(e, 'marketFind') && e.key === 'Enter') { e.preventDefault(); S.marketQuery = e.target.value || ''; loadMarket(); return; }
       if (t(e, 'quickCmd') && e.key === 'Enter') { e.preventDefault(); ACTIONS['quick-run'](); return; }
     });
 

@@ -386,37 +386,40 @@ type sshBlock struct {
 
 func parseSSHConfig(data string) []sshBlock {
 	var blocks []sshBlock
-	var cur *sshBlock
+	var curs []*sshBlock
 	for _, raw := range strings.Split(data, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
+		// Both "Key value" and "Key=value" are legal ssh_config syntax.
+		var key, val string
+		if i := strings.Index(line, "="); i > 0 && !strings.Contains(line[:i], " ") {
+			key = strings.ToLower(strings.TrimSpace(line[:i]))
+			val = strings.TrimSpace(line[i+1:])
+		} else {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			key = strings.ToLower(fields[0])
+			val = strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+			val = strings.TrimPrefix(val, "=")
+			val = strings.TrimSpace(val)
 		}
-		key := strings.ToLower(fields[0])
-		val := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
 		if key == "host" {
-			names := strings.Fields(val)
-			added := false
-			for _, n := range names {
+			curs = nil
+			for _, n := range strings.Fields(val) {
 				if strings.Contains(n, "*") || strings.Contains(n, "?") {
 					continue
 				}
-				b := sshBlock{Alias: n, Values: map[string]string{}}
-				blocks = append(blocks, b)
-				added = true
+				blocks = append(blocks, sshBlock{Alias: n, Values: map[string]string{}})
+				curs = append(curs, &blocks[len(blocks)-1])
 			}
-			if added {
-				cur = &blocks[len(blocks)-1]
-			} else {
-				cur = nil // e.g. a "Host *" defaults block: do not pollute the previous host
-			}
+			// "Host *" defaults block: curs stays nil, do not pollute.
 			continue
 		}
-		if cur != nil {
+		for _, cur := range curs {
 			cur.Values[key] = val
 		}
 	}

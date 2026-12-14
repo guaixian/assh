@@ -141,6 +141,9 @@ func (s *Server) batchExec(w http.ResponseWriter, r *http.Request) {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
+	if timeout > 10*time.Minute {
+		timeout = 10 * time.Minute
+	}
 	type item struct {
 		HostID string `json:"hostId"`
 		RunID  string `json:"runId,omitempty"`

@@ -180,8 +180,11 @@ ON CONFLICT(id) DO UPDATE SET
  auth_type=excluded.auth_type, password_enc=excluded.password_enc, key_path=excluded.key_path,
  key_pass_enc=excluded.key_pass_enc, agent_sock=excluded.agent_sock, jump=excluded.jump,
  group_name=excluded.group_name, tags=excluded.tags, note=excluded.note, read_only=excluded.read_only,
- host_key=excluded.host_key, updated_at=excluded.updated_at, last_seen=excluded.last_seen,
- last_latency_ms=excluded.last_latency_ms, last_status=excluded.last_status`,
+ host_key=CASE WHEN excluded.host_key<>'' THEN excluded.host_key ELSE hosts.host_key END,
+ updated_at=excluded.updated_at,
+ last_seen=CASE WHEN excluded.last_seen<>'' THEN excluded.last_seen ELSE hosts.last_seen END,
+ last_latency_ms=CASE WHEN excluded.last_latency_ms<>0 THEN excluded.last_latency_ms ELSE hosts.last_latency_ms END,
+ last_status=CASE WHEN excluded.last_status<>'' THEN excluded.last_status ELSE hosts.last_status END`,
 		h.ID, h.Name, h.Addr, h.Port, h.Username, h.AuthType, h.PasswordEnc, h.KeyPath, h.KeyPassEnc,
 		h.AgentSock, h.Jump, h.Group, string(tags), h.Note, b2i(h.ReadOnly), h.HostKey,
 		ts(h.CreatedAt), ts(h.UpdatedAt), ts(h.LastSeen), h.LastLatency, h.LastStatus)
@@ -453,6 +456,14 @@ func (s *Store) ChatSessions() ([]ChatSession, error) {
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// EnsureChatSession creates the session if missing without clobbering
+// an existing title.
+func (s *Store) EnsureChatSession(id, title string) error {
+	_, err := s.db.Exec(`INSERT INTO chat_sessions(id,title,created_at,updated_at) VALUES(?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at`, id, title, ts(now()), ts(now()))
+	return err
 }
 
 func (s *Store) SaveChatSession(c *ChatSession) error {

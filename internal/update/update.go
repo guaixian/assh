@@ -68,6 +68,15 @@ func (c *Checker) client() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+func (c *Checker) downloadClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	// Archives are tens of MB; the 30s check timeout would kill them
+	// on slow links.
+	return &http.Client{Timeout: 10 * time.Minute}
+}
+
 func (c *Checker) apiBase() string {
 	if c.APIBase != "" {
 		return c.APIBase
@@ -202,7 +211,7 @@ func (c *Checker) download(ctx context.Context, url string, limit int64) ([]byte
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "assh-updater")
-	resp, err := c.client().Do(req)
+	resp, err := c.downloadClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -220,14 +229,15 @@ func (c *Checker) Apply(ctx context.Context, rel *Release, exePath string) error
 	if err != nil {
 		return err
 	}
-	if rel.SumsURL != "" {
-		sums, err := c.download(ctx, rel.SumsURL, 1<<20)
-		if err != nil {
-			return err
-		}
-		if err := verifySum(sums, rel.AssetName, archive); err != nil {
-			return err
-		}
+	if rel.SumsURL == "" {
+		return fmt.Errorf("发布包缺少 SHA256SUMS.txt，拒绝无校验更新")
+	}
+	sums, err := c.download(ctx, rel.SumsURL, 1<<20)
+	if err != nil {
+		return err
+	}
+	if err := verifySum(sums, rel.AssetName, archive); err != nil {
+		return err
 	}
 	binName := "assh"
 	if c.goos() == "windows" {

@@ -71,10 +71,22 @@ func (s *Server) terminalWS(w http.ResponseWriter, r *http.Request) {
 		delete(s.terminals, sid)
 	}
 	s.termMu.Unlock()
-	if !ok {
+	if !ok || time.Since(ts.CreatedAt) > 10*time.Minute {
 		writeErr(w, 404, "终端会话不存在或已过期")
 		return
 	}
+	// Revalidate against current host state: it may have been made
+	// read-only, re-credentialed or deleted since the session opened.
+	fresh, err := s.DB.Host(ts.Host.ID)
+	if err != nil {
+		writeErr(w, 404, "主机已不存在")
+		return
+	}
+	if s.readOnlyAll() || fresh.ReadOnly {
+		writeErr(w, 403, "只读模式下不能打开终端")
+		return
+	}
+	ts.Host = fresh
 	// Only the assh origin itself may open the shell socket.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{r.Host},
