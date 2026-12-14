@@ -169,6 +169,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/plugins/preview", g(s.previewPlugin))
 	mux.HandleFunc("POST /api/plugins/install", g(s.installPlugin))
 	mux.HandleFunc("DELETE /api/plugins/{id}", g(s.uninstallPlugin))
+	mux.HandleFunc("GET /api/update/check", g(s.checkUpdate))
+	mux.HandleFunc("POST /api/update/apply", g(s.applyUpdate))
 	mux.HandleFunc("GET /api/export", g(s.exportData))
 	return s.recover(mux)
 }
