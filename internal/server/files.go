@@ -77,6 +77,11 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	if s.readOnlyAll() || h.ReadOnly {
+		writeErr(w, 403, "只读模式下不能上传文件")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeErr(w, 400, "上传解析失败: "+err.Error())
 		return
@@ -87,6 +92,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	defer r.MultipartForm.RemoveAll()
 	dir := r.FormValue("path")
 	if dir == "" {
 		dir = "."
@@ -108,6 +114,10 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	if s.readOnlyAll() || h.ReadOnly {
+		writeErr(w, 403, "只读模式下不能创建目录")
+		return
+	}
 	var in struct {
 		Path string `json:"path"`
 	}
@@ -127,6 +137,10 @@ func (s *Server) renameFile(w http.ResponseWriter, r *http.Request) {
 	h, err := s.hostByPath(r)
 	if err != nil {
 		writeErr(w, 404, err.Error())
+		return
+	}
+	if s.readOnlyAll() || h.ReadOnly {
+		writeErr(w, 403, "只读模式下不能重命名文件")
 		return
 	}
 	var in struct {
