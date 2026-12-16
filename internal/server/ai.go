@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/guaixian/assh/internal/ai"
+	"github.com/oulanxian/assh/internal/ai"
 )
 
 // aiModels asks the configured provider what models it serves, so the

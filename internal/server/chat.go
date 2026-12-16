@@ -4,10 +4,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/guaixian/assh/internal/ai"
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/util"
+	"github.com/oulanxian/assh/internal/ai"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/util"
 )
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {

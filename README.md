@@ -34,7 +34,7 @@
 
 ## 下载与安装
 
-推送 `v*` 标签后，GitHub Actions 会构建全部平台并发布到 [Releases](https://github.com/guaixian/assh/releases)，附 `SHA256SUMS.txt`。
+推送 `v*` 标签后，GitHub Actions 会构建全部平台并发布到 [Releases](https://github.com/oulanxian/assh/releases)，附 `SHA256SUMS.txt`。
 
 **桌面版（Chromium 内核）**
 
@@ -61,7 +61,7 @@
 要求：Go 1.26+（本项目在 Go 1.27 上构建），Linux / macOS / Windows。
 
 ```bash
-git clone https://github.com/guaixian/assh.git
+git clone https://github.com/oulanxian/assh.git
 cd assh
 go build -o assh ./cmd/assh
 ./assh serve

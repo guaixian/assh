@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/guaixian/assh/internal/update"
+	"github.com/oulanxian/assh/internal/update"
 )
 
 func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {

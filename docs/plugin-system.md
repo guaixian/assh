@@ -23,7 +23,7 @@ tool 保持现有协议补权限声明，page/theme 放最后。
 
 两条来源，统一成一个“市场”页：
 
-1. **官方索引**：`guaixian/assh-plugins` 仓库维护 `index.json`
+1. **官方索引**：`oulanxian/assh-plugins` 仓库维护 `index.json`
    （id、名称、描述、作者、版本、下载 URL、sha256、权限、星标数）。
    assh 拉取后本地搜索、排序、展示。提交插件 = 给索引仓库发 PR，人工审。
 2. **GitHub 直装**：粘贴仓库 URL 或 `owner/repo`，assh 读取其

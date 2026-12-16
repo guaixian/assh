@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/guaixian/assh/internal/plugin"
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/vault"
+	"github.com/oulanxian/assh/internal/plugin"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/vault"
 )
 
 func TestPluginToolsAreExposedUnderNamespacedName(t *testing.T) {

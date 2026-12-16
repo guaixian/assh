@@ -80,7 +80,7 @@ type Index struct {
 	Plugins []IndexEntry `json:"plugins"`
 }
 
-const DefaultIndexURL = "https://raw.githubusercontent.com/guaixian/assh/main/plugins-index.json"
+const DefaultIndexURL = "https://raw.githubusercontent.com/oulanxian/assh/main/plugins-index.json"
 
 var (
 	pluginIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,63}$`)

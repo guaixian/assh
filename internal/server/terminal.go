@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/util"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/util"
 )
 
 type termSession struct {

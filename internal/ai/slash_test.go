@@ -3,7 +3,7 @@ package ai
 import (
 	"testing"
 
-	"github.com/guaixian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/store"
 )
 
 func TestParseMentions(t *testing.T) {

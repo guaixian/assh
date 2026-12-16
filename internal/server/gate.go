@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/guaixian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/store"
 )
 
 // Gate lets the AI chat block on a human approval while the browser renders

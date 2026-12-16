@@ -20,17 +20,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/guaixian/assh/internal/ai"
-	"github.com/guaixian/assh/internal/app"
-	"github.com/guaixian/assh/internal/config"
-	"github.com/guaixian/assh/internal/mcp"
-	"github.com/guaixian/assh/internal/plugin"
-	"github.com/guaixian/assh/internal/policy"
-	"github.com/guaixian/assh/internal/server"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/update"
-	"github.com/guaixian/assh/internal/util"
-	"github.com/guaixian/assh/web"
+	"github.com/oulanxian/assh/internal/ai"
+	"github.com/oulanxian/assh/internal/app"
+	"github.com/oulanxian/assh/internal/config"
+	"github.com/oulanxian/assh/internal/mcp"
+	"github.com/oulanxian/assh/internal/plugin"
+	"github.com/oulanxian/assh/internal/policy"
+	"github.com/oulanxian/assh/internal/server"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/update"
+	"github.com/oulanxian/assh/internal/util"
+	"github.com/oulanxian/assh/web"
 )
 
 func main() {

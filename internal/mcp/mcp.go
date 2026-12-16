@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/guaixian/assh/internal/ai"
-	"github.com/guaixian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/ai"
+	"github.com/oulanxian/assh/internal/store"
 )
 
 type Deps struct {

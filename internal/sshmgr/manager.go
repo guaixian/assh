@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/vault"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/vault"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"

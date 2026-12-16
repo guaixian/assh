@@ -21,8 +21,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/vault"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/vault"
 )
 
 type Rule struct {

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/guaixian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/redact"
 )
 
 func (s *Server) getMasking(w http.ResponseWriter, r *http.Request) {
