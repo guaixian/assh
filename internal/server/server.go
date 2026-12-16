@@ -16,12 +16,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/guaixian/assh/internal/ai"
-	"github.com/guaixian/assh/internal/plugin"
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/sshmgr"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/vault"
+	"github.com/oulanxian/assh/internal/ai"
+	"github.com/oulanxian/assh/internal/plugin"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/sshmgr"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/vault"
 )
 
 type Server struct {

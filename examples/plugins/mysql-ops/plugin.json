@@ -5,7 +5,7 @@
   "type": "command",
   "description": "通过本机 socket 查看 MySQL 连接、慢查询与大表（使用服务器上的默认凭据配置）。",
   "author": "assh",
-  "homepage": "https://github.com/guaixian/assh",
+  "homepage": "https://github.com/oulanxian/assh",
   "permissions": {"secrets": "none", "hosts": "selected"},
   "commands": [
     {"name": "mysql-status", "usage": "/mysql-status @主机", "description": "连接数与运行状态", "risk": "safe",

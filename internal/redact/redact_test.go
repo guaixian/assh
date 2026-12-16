@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/vault"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/vault"
 )
 
 func newEngine(t *testing.T) (*Engine, *store.Store, *vault.Vault) {

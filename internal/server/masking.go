@@ -3,9 +3,9 @@ package server
 import (
 	"time"
 
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/util"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/util"
 )
 
 // maskEvent is one request masking changed. It keeps only the text the

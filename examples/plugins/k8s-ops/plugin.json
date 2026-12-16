@@ -5,7 +5,7 @@
   "type": "command",
   "description": "在装有 kubectl 的服务器上查看 Pod、节点与异常事件。",
   "author": "assh",
-  "homepage": "https://github.com/guaixian/assh",
+  "homepage": "https://github.com/oulanxian/assh",
   "permissions": {"secrets": "none", "hosts": "selected"},
   "commands": [
     {"name": "k8s-pods", "usage": "/k8s-pods @主机 [命名空间]", "description": "Pod 状态总览", "risk": "safe",

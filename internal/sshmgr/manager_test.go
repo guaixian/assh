@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/sshmgr"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/vault"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/sshmgr"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/vault"
 	"golang.org/x/crypto/ssh"
 )
 

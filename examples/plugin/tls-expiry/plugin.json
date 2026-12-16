@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "从本地直接连接目标 TLS 端口，报告证书域名、颁发者、到期时间与剩余天数。",
   "author": "assh examples",
-  "homepage": "https://github.com/guaixian/assh",
+  "homepage": "https://github.com/oulanxian/assh",
   "command": ["python3", "plugin.py"],
   "tools": [
     {

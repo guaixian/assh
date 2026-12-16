@@ -203,7 +203,7 @@ function buildMenu() {
         { label: '查看服务日志', click: () => shell.openPath(logPath()) },
         {
           label: 'assh 项目主页',
-          click: () => shell.openExternal('https://github.com/guaixian/assh'),
+          click: () => shell.openExternal('https://github.com/oulanxian/assh'),
         },
       ],
     },

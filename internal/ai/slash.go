@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/guaixian/assh/internal/plugin"
-	"github.com/guaixian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/plugin"
+	"github.com/oulanxian/assh/internal/store"
 )
 
 // Slash commands are deterministic shortcuts shared by the web chat, the

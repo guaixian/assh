@@ -1,4 +1,4 @@
-module github.com/guaixian/assh
+module github.com/oulanxian/assh
 
 go 1.26.0
 

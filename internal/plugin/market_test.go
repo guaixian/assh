@@ -40,7 +40,7 @@ func TestParseSource(t *testing.T) {
 		"owner/repo@v2":                 {Repo: "owner/repo", Ref: "v2"},
 		"https://github.com/owner/repo": {Repo: "owner/repo", Ref: "main"},
 		"https://github.com/owner/repo/tree/dev/packs/x": {Repo: "owner/repo", Ref: "dev", Subdir: "packs/x"},
-		"guaixian/assh/examples/plugins/k8s-ops":         {Repo: "guaixian/assh", Ref: "main", Subdir: "examples/plugins/k8s-ops"},
+		"oulanxian/assh/examples/plugins/k8s-ops":         {Repo: "oulanxian/assh", Ref: "main", Subdir: "examples/plugins/k8s-ops"},
 	}
 	for in, want := range cases {
 		got, err := ParseSource(in)

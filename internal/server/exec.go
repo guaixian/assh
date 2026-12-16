@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/guaixian/assh/internal/policy"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/util"
+	"github.com/oulanxian/assh/internal/policy"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/util"
 )
 
 type execInput struct {

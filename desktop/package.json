@@ -5,15 +5,15 @@
   "description": "Local-first AI SSH operations console",
   "main": "main.js",
   "author": {
-    "name": "guaixian",
-    "email": "guaixian@users.noreply.github.com"
+    "name": "oulanxian",
+    "email": "oulanxian@users.noreply.github.com"
   },
   "license": "MIT",
   "private": true,
-  "homepage": "https://github.com/guaixian/assh",
+  "homepage": "https://github.com/oulanxian/assh",
   "repository": {
     "type": "git",
-    "url": "https://github.com/guaixian/assh.git"
+    "url": "https://github.com/oulanxian/assh.git"
   },
   "scripts": {
     "start": "electron .",
@@ -26,7 +26,7 @@
   "build": {
     "appId": "app.assh.desktop",
     "productName": "assh",
-    "copyright": "Copyright © 2026 guaixian",
+    "copyright": "Copyright © 2026 oulanxian",
     "asar": true,
     "artifactName": "assh-${version}-${os}-${arch}.${ext}",
     "files": [
@@ -98,7 +98,7 @@
     "linux": {
       "icon": "build/icon.png",
       "category": "Development",
-      "maintainer": "guaixian <guaixian@users.noreply.github.com>",
+      "maintainer": "oulanxian <oulanxian@users.noreply.github.com>",
       "synopsis": "Local-first AI SSH operations console",
       "target": [
         {

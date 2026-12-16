@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-const Repo = "guaixian/assh"
+const Repo = "oulanxian/assh"
 
 // ExitRestart is the exit code a supervised child uses after swapping
 // its binary: the daemon restarts it immediately with the new kernel.

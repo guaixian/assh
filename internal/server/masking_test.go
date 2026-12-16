@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/guaixian/assh/internal/redact"
-	"github.com/guaixian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/redact"
+	"github.com/oulanxian/assh/internal/store"
 )
 
 func TestMaskEventsPersistAcrossServerRestart(t *testing.T) {

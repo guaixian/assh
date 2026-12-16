@@ -5,7 +5,7 @@
   "type": "command",
   "description": "检查本机 TLS 证书到期与常见备份目录的新鲜度。",
   "author": "assh",
-  "homepage": "https://github.com/guaixian/assh",
+  "homepage": "https://github.com/oulanxian/assh",
   "permissions": {"secrets": "none", "hosts": "selected"},
   "commands": [
     {"name": "certs", "usage": "/certs @主机", "description": "Let's Encrypt 证书到期时间", "risk": "safe",

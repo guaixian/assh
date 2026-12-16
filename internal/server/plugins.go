@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/guaixian/assh/internal/plugin"
-	"github.com/guaixian/assh/internal/store"
-	"github.com/guaixian/assh/internal/util"
+	"github.com/oulanxian/assh/internal/plugin"
+	"github.com/oulanxian/assh/internal/store"
+	"github.com/oulanxian/assh/internal/util"
 )
 
 func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request) {
